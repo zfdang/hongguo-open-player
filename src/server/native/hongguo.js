@@ -523,10 +523,25 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
   try {
     j = await apiCall("/novel/player/multi_video_detail/preload/v1", body, 3, 25000, deadline);
   } catch (e) {
-    throw new Error(`获取分集失败：官网数据源（${webError.message}），备用接口（${e.message}）`);
+    // 官网数据源与 App 备用接口均失败：降级到 openhongguo 通道（内置协议签名的匿名 SDK）。
+    // 该通道返回与本函数一致的契约，下游 dramaService 的字段映射无需改动。
+    try {
+      const { fetchOpenhongguoEpisodeList } = require('./openhongguo-source');
+      return await fetchOpenhongguoEpisodeList(seriesId);
+    } catch (fallbackError) {
+      logger.error('HongguoNative', `openhongguo 分集降级失败: seriesId=${seriesId}, code=${fallbackError?.code || 'UNKNOWN'}, msg=${fallbackError?.message || ''}`);
+      throw new Error(`获取分集失败：官网数据源（${webError.message}），备用接口（${e.message}），降级通道（${fallbackError.message}）`);
+    }
   }
   if (!j || j.code !== 0) {
-    throw new Error("detail API 失败: " + JSON.stringify(j || {}).slice(0, 200));
+    // 业务码非 0 同样降级到 openhongguo（与 apiCall 抛错分支一致）
+    try {
+      const { fetchOpenhongguoEpisodeList } = require('./openhongguo-source');
+      return await fetchOpenhongguoEpisodeList(seriesId);
+    } catch (fallbackError) {
+      logger.error('HongguoNative', `openhongguo 分集降级失败(业务码): seriesId=${seriesId}, msg=${fallbackError?.message || ''}`);
+      throw new Error("detail API 失败: " + JSON.stringify(j || {}).slice(0, 200));
+    }
   }
   const d = j.data || {};
   const requested = String(seriesId);
