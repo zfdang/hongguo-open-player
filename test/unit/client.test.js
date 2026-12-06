@@ -191,9 +191,10 @@ test('shortcuts work when focus is on buttons and range inputs, and ignore text 
   listeners.keydown({ target: { tagName: 'BUTTON', blur }, code: 'ArrowUp', key: 'ArrowUp', preventDefault: prevent });
   assert.equal(state.activeEpisodeIndex.value, 1);
 
-  // 4. ArrowLeft / ArrowRight seeks video (+5s from 0 after episode switch)
+  // 4. ArrowRight short press seeks +5s on keyup; ArrowLeft still seeks immediately
   state.duration.value = 100;
   listeners.keydown({ target: { tagName: 'BUTTON', blur }, code: 'ArrowRight', key: 'ArrowRight', preventDefault: prevent });
+  listeners.keyup({ code: 'ArrowRight', key: 'ArrowRight' });
   assert.equal(video.currentTime, 5);
 
   listeners.keydown({ target: { tagName: 'BUTTON', blur }, code: 'ArrowLeft', key: 'ArrowLeft', preventDefault: prevent });
@@ -213,6 +214,74 @@ test('shortcuts work when focus is on buttons and range inputs, and ignore text 
   // 7. When typing in a text input (e.g. search box), shortcuts are ignored
   listeners.keydown({ target: { tagName: 'INPUT', type: 'text' }, code: 'Space', key: ' ', preventDefault: prevent });
   assert.equal(paused, true); // not toggled
+});
+
+test('ArrowRight distinguishes short seek from hold-to-2x and restores speed on release', () => {
+  const listeners = {};
+  const timers = new Map();
+  let nextTimer = 0;
+  const state = client(async () => response([]), {
+    window: {
+      addEventListener: (name, fn) => { listeners[name] = fn; },
+      removeEventListener() {}
+    },
+    setTimeout: (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: id => { timers.delete(id); }
+  });
+  state.mountForTest();
+  state.viewMode.value = 'theater';
+  const video = { currentTime: 10, playbackRate: 1 };
+  state.videoEl.value = video;
+  state.duration.value = 100;
+  state.playbackRate.value = '1.25';
+  const holdTimers = () => [...timers.values()].filter(t => t.ms === 300);
+  const fireHold = () => {
+    for (const [id, timer] of [...timers]) {
+      if (timer.ms !== 300) continue;
+      timers.delete(id);
+      timer.fn();
+    }
+  };
+  const press = () => listeners.keydown({ target: { tagName: 'DIV' }, code: 'ArrowRight', key: 'ArrowRight', preventDefault() {} });
+  const release = () => listeners.keyup({ code: 'ArrowRight', key: 'ArrowRight' });
+
+  press();
+  press(); // 浏览器长按产生的重复 keydown 不应重置阈值
+  assert.equal(holdTimers().length, 1);
+  assert.equal(video.currentTime, 10);
+  release();
+  assert.equal(video.currentTime, 15); // 短按才快进 5 秒
+  assert.equal(video.playbackRate, 1);
+  assert.equal(holdTimers().length, 0);
+  assert.equal(state.isFastForwardHold.value, false);
+
+  press();
+  fireHold();
+  assert.equal(video.playbackRate, 2);
+  assert.equal(video.currentTime, 15); // 长按不执行快进
+  assert.equal(state.isFastForwardHold.value, true);
+  release();
+  assert.equal(video.playbackRate, 1.25); // 恢复用户设定的倍速
+  assert.equal(state.isFastForwardHold.value, false);
+
+  press();
+  fireHold();
+  listeners.blur(); // 切走窗口可能收不到 keyup
+  assert.equal(video.playbackRate, 1.25);
+  assert.equal(state.isFastForwardHold.value, false);
+
+  state.viewMode.value = 'catalog';
+  const before = video.currentTime;
+  press();
+  release();
+  assert.equal(video.currentTime, before); // 非剧场模式不响应
+
+  state.viewMode.value = 'theater';
+  const beforeTyping = video.currentTime;
+  listeners.keydown({ target: { tagName: 'INPUT', type: 'text' }, code: 'ArrowRight', key: 'ArrowRight', preventDefault() {} });
+  listeners.keyup({ code: 'ArrowRight', key: 'ArrowRight' });
+  assert.equal(video.currentTime, beforeTyping); // 输入框中按下不接管，keyup 不能误快进
+  assert.equal(holdTimers().length, 0);
 });
 
 test('clicking controls blurs them and maintains focus on .player-container', () => {
@@ -853,7 +922,7 @@ test('index.html layout includes header hamburger menu button, dropdown menu, an
   assert.ok(html.includes('class="header-menu-container"'), 'Header menu container must exist');
   assert.ok(html.includes('class="header-menu-btn"'), 'Header hamburger menu button must exist');
   assert.ok(html.includes('class="header-dropdown-menu"'), 'Dropdown menu must exist');
-  assert.ok(html.includes('resetDevice'), 'Reset device menu item must exist');
+  assert.ok(!html.includes('生成新的设备ID'), 'Reset device menu item must be removed');
   assert.ok(html.includes('openShortcutsModal'), 'Shortcuts item must exist');
   assert.ok(html.includes('openLogDir'), 'Open log dir item must exist');
   assert.ok(html.includes('openLogFile'), 'Open log file item must exist');
@@ -900,26 +969,6 @@ test('app menu toggles and modals open and close correctly', async () => {
 
   await state.openLogFile();
   assert.equal(fetchPostUrl, '/api/system/open-log-file');
-  assert.equal(state.showAppMenu.value, false);
-});
-
-test('resetDevice triggers POST /api/device/reset and updates currentDeviceId', async () => {
-  let requestedUrl = null;
-  const state = client(async (url, opts) => {
-    requestedUrl = url;
-    if (url === '/api/device/reset') {
-      return response({ success: true, device: { device_id: '999888777' } });
-    }
-    if (url === '/api/device') {
-      return response({ success: true, device_id: '123456789' });
-    }
-    return response([]);
-  });
-
-  state.showAppMenu.value = true;
-  await state.resetDevice();
-  assert.equal(requestedUrl, '/api/device/reset');
-  assert.equal(state.currentDeviceId.value, '999888777');
   assert.equal(state.showAppMenu.value, false);
 });
 
@@ -978,7 +1027,7 @@ test('onVideoError guides user to regenerate device ID when upstream returns EMP
   state.videoEl.value = { error: { code: 4, message: 'Format error' } };
   await state.onVideoError();
   assert.match(state.videoErrorMessage.value, /返回空响应/);
-  assert.match(state.videoErrorMessage.value, /生成新的设备ID/);
+  assert.match(state.videoErrorMessage.value, /稍后重试或切换网络/);
 });
 
 test('ByteVC2 progressive playback starts on detection and stops on switching episodes', async () => {

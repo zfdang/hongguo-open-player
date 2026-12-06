@@ -122,7 +122,6 @@ const app = createApp({
     let currentSeasonsRequest = 0;
     const showAppMenu = ref(false);
     const currentDeviceId = ref('');
-    const isResettingDevice = ref(false);
     const danmakuEnabled = ref(true);
     const showDanmakuSettings = ref(false);
     const danmakuLayer = ref(null);
@@ -431,30 +430,6 @@ const app = createApp({
           currentDeviceId.value = data.device_id;
         }
       } catch (_) {}
-    }
-
-    async function resetDevice() {
-      showAppMenu.value = false;
-      if (isResettingDevice.value) return;
-      isResettingDevice.value = true;
-      notify('正在向官方注册并生成新设备...');
-      try {
-        const response = await fetch('/api/device/reset', { method: 'POST' });
-        const data = await response.json();
-        if (data?.success && data?.device?.device_id) {
-          currentDeviceId.value = data.device.device_id;
-          notify(`已生成新设备 ID: ${data.device.device_id}`);
-          if (viewMode.value === 'theater' && typeof loadDanmaku === 'function') {
-            loadDanmaku(true);
-          }
-        } else {
-          notify(data?.error || '生成新设备失败，请稍后重试');
-        }
-      } catch (err) {
-        notify('生成新设备网络异常: ' + (err.message || '请重试'));
-      } finally {
-        isResettingDevice.value = false;
-      }
     }
 
     function openAboutModal() {
@@ -1497,6 +1472,7 @@ const app = createApp({
     }
 
     function closeTheater() {
+      releaseRightHold();
       leaveTheater();
       if (['history', 'favorites'].includes(currentTab.value)) loadCatalog();
       nextTick(() => window.scrollTo?.(0, catalogScrollTop));
@@ -1504,6 +1480,7 @@ const app = createApp({
 
     function switchEpisode(ep) {
       if (activeEpisodeIndex.value === ep.vid_index) return;
+      releaseRightHold();
       saveProgressNow();
       resetPlayback();
       videoErrorMessage.value = '';
@@ -1826,7 +1803,7 @@ const app = createApp({
                 } catch (_) { bytevc2Fallback(); return; }
                 video.play().catch(() => {});
               } else if (errData?.code === 'EMPTY_RESPONSE' || /返回空响应/.test(errData?.error || '')) {
-                videoErrorMessage.value = '上游接口返回空响应，可能是当前设备鉴权受限；请点击右上角菜单中的“生成新的设备ID”后重试';
+                videoErrorMessage.value = '上游接口返回空响应，可能是当前设备鉴权受限；请稍后重试或切换网络';
               } else if (errData?.code === 'DEVICE_REGISTRATION_FAILED' || /匿名播放设备注册失败|ERR_NETWORK/i.test(errData?.error || '')) {
                 videoErrorMessage.value = '播放设备注册受阻（ERR_NETWORK）；请检查网络连接、代理软件（Clash/去广告规则）或 DNS 设置';
                 reportClientLog('WARN', '播放器源探测提示: 设备注册受阻（ERR_NETWORK），已展示网络/代理排查指引');
@@ -1920,6 +1897,74 @@ const app = createApp({
 
     // ================= 键盘快捷键监听与焦点管理 =================
 
+    // 右键短按快进 5 秒；按住超过阈值进入 2 倍速，松开后恢复用户设定的倍速。
+    const RIGHT_HOLD_DELAY_MS = 300;
+    const RIGHT_HOLD_RATE = 2;
+    const isFastForwardHold = ref(false);
+    let rightHoldTimer = null;
+    let rightHoldActive = false;
+    let rightKeyDownTracked = false;
+
+    function isArrowRight(e) {
+      return e?.code === 'ArrowRight' || e?.key === 'ArrowRight';
+    }
+
+    function restoreHoldRate() {
+      if (videoEl.value) videoEl.value.playbackRate = Number(playbackRate.value) || 1;
+    }
+
+    function cancelRightHold() {
+      if (rightHoldTimer !== null) {
+        clearTimeout(rightHoldTimer);
+        rightHoldTimer = null;
+      }
+      const wasActive = rightHoldActive;
+      rightHoldActive = false;
+      rightKeyDownTracked = false;
+      isFastForwardHold.value = false;
+      return wasActive;
+    }
+
+    function beginRightHold() {
+      // 浏览器长按会自动重复 keydown；只在首次按下时启动计时，避免反复重置阈值。
+      if (rightHoldTimer !== null || rightHoldActive || rightKeyDownTracked) return;
+      rightKeyDownTracked = true;
+      rightHoldTimer = setTimeout(() => {
+        rightHoldTimer = null;
+        rightHoldActive = true;
+        isFastForwardHold.value = true;
+        if (videoEl.value) videoEl.value.playbackRate = RIGHT_HOLD_RATE;
+        showOSD('2 倍速播放 · 松开恢复');
+      }, RIGHT_HOLD_DELAY_MS);
+    }
+
+    function releaseRightHold() {
+      if (cancelRightHold()) restoreHoldRate();
+    }
+
+    function handleKeyUp(e) {
+      // 只处理被本播放器接管的 keydown；输入框等场景忽略 keydown 后不能被 keyup 误触发。
+      if (!isArrowRight(e) || !rightKeyDownTracked) return;
+      if (rightHoldTimer !== null) {
+        clearTimeout(rightHoldTimer);
+        rightHoldTimer = null;
+        rightKeyDownTracked = false;
+        // 短按保留原有快进 5 秒行为。
+        if (videoEl.value) videoEl.value.currentTime = Math.min(duration.value, videoEl.value.currentTime + 5);
+        showOSD('快进 5 秒');
+        return;
+      }
+      if (cancelRightHold()) {
+        restoreHoldRate();
+        showOSD('已恢复正常速度');
+      }
+    }
+
+    function handleWindowBlur() {
+      // 切走窗口时可能收不到 keyup，必须兜底恢复倍速。
+      releaseRightHold();
+    }
+
     function keepPlayerFocus() {
       if (viewMode.value !== 'theater') return;
       const container = document.querySelector?.('.player-container');
@@ -1995,10 +2040,9 @@ const app = createApp({
           e.preventDefault();
           if (videoEl.value) videoEl.value.currentTime = Math.max(0, videoEl.value.currentTime - 5);
           showOSD('快退 5 秒');
-        } else if (e.code === 'ArrowRight' || e.key === 'ArrowRight') {
+        } else if (isArrowRight(e)) {
           e.preventDefault();
-          if (videoEl.value) videoEl.value.currentTime = Math.min(duration.value, videoEl.value.currentTime + 5);
-          showOSD('快进 5 秒');
+          beginRightHold();
         } else if (e.key?.toLowerCase() === 'm') {
           e.preventDefault();
           toggleMute();
@@ -2060,6 +2104,8 @@ const app = createApp({
       loadSearchHistory();
       loadCatalog();
       window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('keyup', handleKeyUp);
+      window.addEventListener('blur', handleWindowBlur);
       window.addEventListener('click', handleGlobalClick);
       window.addEventListener('mousemove', handleWindowMouseMove);
       document.addEventListener?.('pointerdown', handleGlobalPointerDown, true);
@@ -2084,6 +2130,9 @@ const app = createApp({
       bytevc2Session?.stop();
       stopDanmakuAnimation();
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
+      cancelRightHold();
       window.removeEventListener('click', handleGlobalClick);
       window.removeEventListener('mousemove', handleWindowMouseMove);
       document.removeEventListener?.('pointerdown', handleGlobalPointerDown, true);
@@ -2124,7 +2173,7 @@ const app = createApp({
       duration,
       bufferedPercent,
       playedPercent,
-      playbackRate, showSpeedMenu, selectSpeed,
+      playbackRate, isFastForwardHold, showSpeedMenu, selectSpeed,
       volume,
       isMuted,
       videoResolution, resolutionText, resolutionTitle, hevcSupported,
@@ -2225,9 +2274,7 @@ const app = createApp({
       openLogDir,
       openLogFile,
       openGithubRepo,
-      resetDevice,
-      currentDeviceId,
-      isResettingDevice
+      currentDeviceId
     };
   }
 });
