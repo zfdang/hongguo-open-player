@@ -937,6 +937,31 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
 }
 
 async function fetchAppPlayUrl(vid, options = {}) {
+    // App 取址通道可能因上游协议升级 / 风控返回空响应；失败时降级到 openhongguo
+    // 通道（内置协议签名的匿名 SDK）。两条通道返回同一 playInfo 契约，下游链路无感。
+    try {
+        return await fetchAppPlayUrlNative(vid, options);
+    } catch (error) {
+        // 仅在信号已取消时直接透传，避免无谓的降级请求
+        if (options.signal?.aborted) throw error;
+        logger.warn('AppSource', `App 取址失败，降级 openhongguo 通道: vid=${vid}, code=${error?.code || 'UNKNOWN'}, msg=${error?.message || ''}`);
+        try {
+            const { fetchOpenhongguoPlayUrl } = require('./openhongguo-source');
+            return await fetchOpenhongguoPlayUrl(vid, {
+                quality: options.quality,
+                allowLowerQuality: options.allowLowerQuality === true,
+                allowHevc: options.allowHevc !== false,
+                signal: options.signal,
+            });
+        } catch (fallbackError) {
+            // 降级也失败：保留原始 App 错误码，便于上游识别与诊断
+            logger.error('AppSource', `openhongguo 降级失败: vid=${vid}, code=${fallbackError?.code || 'UNKNOWN'}, msg=${fallbackError?.message || ''}`);
+            throw error;
+        }
+    }
+}
+
+async function fetchAppPlayUrlNative(vid, options = {}) {
     const requestedQuality = normalizeDownloadQuality(options.quality);
     const allowLowerQuality = options.allowLowerQuality === true && requestedQuality !== 'auto';
     vid = String(vid || '');
