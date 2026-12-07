@@ -97,6 +97,28 @@ app.get('/api/system/version', (_req, res) => {
   res.json({ version: require('../../package.json').version });
 });
 
+// 手工检查更新：对比 GitHub Releases 最新版本与本地版本。
+// 成功结果短缓存 5 分钟，避免频繁点击耗尽 GitHub 匿名 API 限额（60 次/小时）。
+const UPDATE_CHECK_CACHE_MS = 5 * 60 * 1000;
+let updateCheckCache = { at: 0, data: null };
+app.get('/api/system/update-check', async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const current = require('../../package.json').version;
+    if (updateCheckCache.data && Date.now() - updateCheckCache.at < UPDATE_CHECK_CACHE_MS) {
+      return res.json({ current, ...updateCheckCache.data });
+    }
+    const appUpdate = require('./native/app-update');
+    const payload = await appUpdate.fetchLatestRelease();
+    const data = appUpdate.parseLatestRelease(payload, current);
+    updateCheckCache = { at: Date.now(), data };
+    res.json({ current, ...data });
+  } catch (err) {
+    logger.warn('API', `检查更新失败: ${err.message}`);
+    res.status(502).json({ error: '检查更新失败，请确认本机可访问 GitHub 后重试' });
+  }
+});
+
 /**
  * 获取当前活跃匿名设备信息
  */
