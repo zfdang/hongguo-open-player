@@ -412,6 +412,27 @@ const app = createApp({
     watch([danmakuLayer, videoEl, danmakuRows, danmakuSpeed, danmakuLikesPriority], refreshDanmakuEngine, { flush: 'post' });
     const showAboutModal = ref(false);
     const appVersion = ref('');
+    // 右上角菜单：手工检查更新。仅在启动时与用户主动点击时调用，不做定时轮询。
+    const updateState = ref('idle'); // idle / checking / latest / available / error
+    const updateInfo = ref(null);
+    const updateError = ref('');
+
+    async function checkForUpdate() {
+      if (updateState.value === 'checking') return;
+      updateState.value = 'checking';
+      updateError.value = '';
+      try {
+        const res = await fetch('/api/system/update-check');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : '检查更新失败');
+        updateInfo.value = data;
+        updateState.value = data.hasUpdate ? 'available' : 'latest';
+      } catch (error) {
+        updateError.value = error.message || '检查更新失败，请稍后重试';
+        updateState.value = 'error';
+      }
+    }
+
     const showShortcutsModal = ref(false);
 
     function toggleAppMenu() {
@@ -2100,6 +2121,8 @@ const app = createApp({
 
     onMounted(() => {
       fetchDeviceInfo();
+      // 启动时静默检查一次更新；结果供菜单红点与手工检查入口复用。
+      checkForUpdate();
       loadPreferences();
       loadSearchHistory();
       loadCatalog();
@@ -2264,6 +2287,7 @@ const app = createApp({
       fetchRelatedSeasons,
       showAppMenu,
       showAboutModal, appVersion,
+      updateState, updateInfo, updateError, checkForUpdate,
       showShortcutsModal,
       toggleAppMenu,
       closeAppMenu,

@@ -215,6 +215,19 @@ html.platform-mac .app-header {
   transition: all 0.18s ease;
   flex-shrink: 0;
   padding: 0;
+  position: relative;
+}
+
+.header-menu-update-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff4d4f;
+  box-shadow: 0 0 0 2px var(--bg-surface);
+  pointer-events: none;
 }
 
 .header-menu-btn:hover,
@@ -283,6 +296,50 @@ html.platform-mac .app-header {
   height: 1px;
   background-color: rgba(255, 255, 255, 0.08);
   margin: 5px 0;
+}
+
+.header-dropdown-menu .dropdown-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.dropdown-update-result {
+  margin: 4px 4px 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-dim);
+  min-width: 220px;
+}
+
+.dropdown-update-line {
+  word-break: break-all;
+}
+
+.dropdown-update-line.ok {
+  color: #6fd08c;
+}
+
+.dropdown-update-line.new {
+  color: var(--accent);
+}
+
+.dropdown-update-line.error {
+  color: #ff8a80;
+}
+
+.dropdown-update-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.dropdown-update-link:hover {
+  text-decoration: underline;
 }
 
 .search-box {

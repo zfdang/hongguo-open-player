@@ -59,14 +59,15 @@
             class="header-menu-btn" 
             :class="{ active: showAppMenu }" 
             @click.stop="toggleAppMenu" 
-            aria-label="菜单与帮助" 
-            title="菜单与帮助"
+            :aria-label="updateState === 'available' ? '菜单与帮助（发现新版本）' : '菜单与帮助'" 
+            :title="updateState === 'available' ? '菜单与帮助（发现新版本）' : '菜单与帮助'"
           >
             <svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="3.5" y1="6" x2="20.5" y2="6"></line>
               <line x1="3.5" y1="12" x2="20.5" y2="12"></line>
               <line x1="3.5" y1="18" x2="20.5" y2="18"></line>
             </svg>
+            <span v-if="updateState === 'available'" class="header-menu-update-dot" aria-hidden="true"></span>
           </button>
 
           <!-- 下拉菜单 -->
@@ -92,6 +93,28 @@
               <span class="dropdown-icon">ℹ️</span>
               <span class="dropdown-label">关于 红果开源播放器</span>
             </button>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item" @click="checkForUpdate" :disabled="updateState === 'checking'">
+              <span class="dropdown-icon">🔄</span>
+              <span class="dropdown-label">{{ updateState === 'checking' ? '正在检查更新...' : '手工检查更新' }}</span>
+            </button>
+            <div v-if="updateState !== 'idle'" class="dropdown-update-result">
+              <template v-if="updateState === 'checking'">
+                <div class="dropdown-update-line">正在连接 GitHub Releases...</div>
+              </template>
+              <template v-else-if="updateState === 'error'">
+                <div class="dropdown-update-line error">{{ updateError }}</div>
+              </template>
+              <template v-else>
+                <div class="dropdown-update-line">当前版本：v{{ updateInfo?.current }}</div>
+                <div class="dropdown-update-line">GitHub 最新：v{{ updateInfo?.latest }}</div>
+                <div v-if="updateState === 'latest'" class="dropdown-update-line ok">已是最新版本</div>
+                <template v-else>
+                  <div class="dropdown-update-line new">发现新版本，请前往发布页手工下载</div>
+                  <a class="dropdown-update-link" :href="updateInfo?.releaseUrl" target="_blank" rel="noopener">打开 GitHub 发布页 ↗</a>
+                </template>
+              </template>
+            </div>
           </div>
         </div>
       </div>
