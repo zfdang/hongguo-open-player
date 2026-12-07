@@ -71,10 +71,6 @@
 
           <!-- 下拉菜单 -->
           <div v-if="showAppMenu" class="header-dropdown-menu" @click.stop>
-            <button class="dropdown-item" @click="resetDevice" :disabled="isResettingDevice">
-              <span class="dropdown-icon">🔄</span>
-              <span class="dropdown-label">{{ isResettingDevice ? '正在生成新设备...' : '生成新的设备ID' }}</span>
-            </button>
             <button class="dropdown-item" @click="openShortcutsModal">
               <span class="dropdown-icon">⌨️</span>
               <span class="dropdown-label">快捷键指南</span>
@@ -402,7 +398,7 @@
                 </button>
                 <!-- 倍速选择 -->
                 <div class="speed-selector" @pointerenter="clearControlsTimer" @pointerleave="resetControlsTimer">
-                  <button class="speed-button" @click="showSpeedMenu = !showSpeedMenu" :aria-expanded="showSpeedMenu" aria-label="播放倍速">{{ playbackRate }}x <span aria-hidden="true">⌃</span></button>
+                  <button class="speed-button" @click="showSpeedMenu = !showSpeedMenu" :aria-expanded="showSpeedMenu" :aria-label="isFastForwardHold ? '右键长按加速中，松开恢复' : '播放倍速'" :title="isFastForwardHold ? '右键长按加速中，松开恢复' : '播放倍速'">{{ isFastForwardHold ? '2.0' : playbackRate }}x <span aria-hidden="true">⌃</span></button>
                   <div v-if="showSpeedMenu" class="speed-menu" aria-label="选择播放倍速">
                     <button v-for="rate in ['0.75', '1.0', '1.25', '1.5', '2.0']" :key="rate" :class="{ active: playbackRate === rate }" :aria-pressed="playbackRate === rate" @click="selectSpeed(rate)">{{ rate }}x <span v-if="playbackRate === rate" aria-hidden="true">✓</span></button>
                   </div>
@@ -885,8 +881,12 @@
               <div class="desc">切换至下一集</div>
             </div>
             <div class="shortcut-item">
-              <div class="keys"><kbd>←</kbd> <span class="key-or">/</span> <kbd>→</kbd></div>
-              <div class="desc">快退 / 快进 5 秒</div>
+              <div class="keys"><kbd>←</kbd></div>
+              <div class="desc">快退 5 秒</div>
+            </div>
+            <div class="shortcut-item">
+              <div class="keys"><kbd>→</kbd></div>
+              <div class="desc">短按快进 5 秒；长按约 0.3 秒进入 2 倍速播放，松开后自动恢复原倍速</div>
             </div>
             <div class="shortcut-item">
               <div class="keys"><kbd>F</kbd> <span class="key-or">/</span> <span class="mouse-action">双击画面</span></div>
