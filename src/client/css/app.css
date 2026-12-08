@@ -2974,8 +2974,9 @@ html.platform-win .app-header { padding-right: 160px; }
 
 .shortcut-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 14px;
   padding: 9px 14px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.05);
@@ -2986,6 +2987,8 @@ html.platform-win .app-header { padding-right: 160px; }
   display: flex;
   align-items: center;
   gap: 5px;
+  flex: 0 0 116px;
+  padding-top: 1px;
 }
 
 .shortcut-item kbd {
@@ -3012,6 +3015,8 @@ html.platform-win .app-header { padding-right: 160px; }
 }
 
 .shortcut-item .desc {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   color: #e5e7eb;
 }

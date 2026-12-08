@@ -1762,3 +1762,11 @@ test('client falls back to hevc=0 when runtime onCanPlay reports 0x0 video dimen
   state.onCanPlay();
   assert.equal(playCalls, 1);
 });
+
+test('shortcut guide rows use a fixed key column so wrapped descriptions stay aligned', () => {
+  const css = fs.readFileSync(require.resolve('../../src/client/css/app.css'), 'utf8');
+  assert.match(css, /\.shortcut-item\s*\{[^}]*align-items:\s*flex-start/);
+  assert.match(css, /\.shortcut-item\s*\{[^}]*gap:\s*14px/);
+  assert.match(css, /\.shortcut-item \.keys\s*\{[^}]*flex:\s*0 0 116px/);
+  assert.match(css, /\.shortcut-item \.desc\s*\{[^}]*min-width:\s*0/);
+});
