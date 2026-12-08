@@ -109,3 +109,26 @@ test('player preferences persist with existing data and reject invalid values', 
   assert.throws(() => loaded.updatePreferences({ playbackRate: '4.0' }));
   assert.equal(loaded.getPreferences().playbackRate, '3.0');
 });
+
+test('history and favorites normalize stored HEIC covers on read without mutating disk state', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'player-cover-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  const heic = 'https://p3-reading-sign.fqnovelpic.com/novel-pic/29fdd9359c5ebca2ad2f748464b054f9~tplv-81nmtwyey9-superreso-aifit:1200:0.heic?x-signature=AJTzWpgpw8MhZOqY%3D';
+  const jpeg = 'https://p3-novel.byteimg.com/novel-pic/29fdd9359c5ebca2ad2f748464b054f9~tplv-shrink:640:0.image';
+
+  // 写入时即规范化，避免历史/收藏落盘 HEIC。
+  await store.updateProgress({ series_id: '1', cover: heic });
+  await store.toggleFavorite({ series_id: '1', cover: heic });
+  const persisted = JSON.parse(fs.readFileSync(store.dataFile, 'utf8'));
+  assert.equal(persisted.history['1'].cover, jpeg);
+  assert.equal(persisted.favorites['1'].cover, jpeg);
+
+  // 读取兜底：手工塞入旧 HEIC 数据，读取时应返回 JPEG 且不污染内存/磁盘。
+  store.state.history['2'] = { series_id: '2', series_title: '旧数据', cover: heic, updated_at: 2 };
+  store.state.favorites['2'] = { series_id: '2', series_title: '旧数据', cover: heic, updated_at: 2 };
+  assert.equal(store.getHistory().find(item => item.series_id === '2').cover, jpeg);
+  assert.equal(store.getFavorites().find(item => item.series_id === '2').cover, jpeg);
+  assert.equal(store.state.history['2'].cover, heic, '读取兜底不应改写内存中的原始记录');
+  assert.equal(store.getSeriesProgress('2').cover, heic);
+});

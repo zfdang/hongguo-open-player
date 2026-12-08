@@ -5,6 +5,7 @@ const hgAppSearch = require('../native/hongguo-app-search');
 const hgCatalog = require('../native/hongguo-app-catalog');
 const hgActor = require('../native/hongguo-actor');
 const appSource = require('../native/app-source');
+const { normalizeCover } = require('../native/cover');
 const logger = require('./logger');
 
 class DramaService {
@@ -118,7 +119,7 @@ class DramaService {
     return {
       series_id: sid,
       series_title: data.series_title || '',
-      cover: data.cover || '',
+      cover: normalizeCover(data.cover),
       total: data.total || data.episodes.length,
       intro: data.intro || '',
       tags: Array.isArray(data.tags) ? data.tags : [],
@@ -131,7 +132,7 @@ class DramaService {
         title: ep.title ? String(ep.title) : `第 ${ep.vid_index} 集`,
         series_id: sid,
         series_title: ep.series_title || data.series_title,
-        cover: ep.cover || data.cover
+        cover: normalizeCover(ep.cover || data.cover)
       }))
     };
   }

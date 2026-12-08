@@ -8,6 +8,7 @@
  */
 const axios = require('axios');
 const { matchesSearchKeyword } = require('./search-relevance');
+const { normalizeCover } = require('./cover');
 
 const SITE_ORIGIN = 'https://hongguoduanju.com';
 const SEARCH_ENDPOINT = `${SITE_ORIGIN}/api/search/result`;
@@ -54,7 +55,9 @@ function cleanText(value) {
 
 function safeCover(value) {
   const url = cleanUrl(value);
-  return /^https?:\/\//i.test(url) ? url : '';
+  if (!/^https?:\/\//i.test(url)) return '';
+  // 官网搜索也可能返回 HEIC / 带签名封面，统一转成 Chromium 可解码的 JPEG。
+  return normalizeCover(url);
 }
 
 function episodeCountOf(video) {
