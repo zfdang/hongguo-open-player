@@ -1918,11 +1918,15 @@ const app = createApp({
 
     // ================= 键盘快捷键监听与焦点管理 =================
 
-    // 右键短按快进 5 秒；按住超过阈值进入 2 倍速，松开后恢复用户设定的倍速。
+    // 右键短按快进 5 秒；按住约 0.3 秒进入 2 倍速，累计超过 5 秒升级到 3 倍速；松开后恢复用户设定的倍速。
     const RIGHT_HOLD_DELAY_MS = 300;
+    const RIGHT_HOLD_3X_DELAY_MS = 5000;
     const RIGHT_HOLD_RATE = 2;
+    const RIGHT_HOLD_3X_RATE = 3;
     const isFastForwardHold = ref(false);
+    const holdRate = ref(0); // 0 表示未加速，否则为当前临时的 2x / 3x
     let rightHoldTimer = null;
+    let rightHold3xTimer = null;
     let rightHoldActive = false;
     let rightKeyDownTracked = false;
 
@@ -1939,24 +1943,38 @@ const app = createApp({
         clearTimeout(rightHoldTimer);
         rightHoldTimer = null;
       }
+      if (rightHold3xTimer !== null) {
+        clearTimeout(rightHold3xTimer);
+        rightHold3xTimer = null;
+      }
       const wasActive = rightHoldActive;
       rightHoldActive = false;
       rightKeyDownTracked = false;
       isFastForwardHold.value = false;
+      holdRate.value = 0;
       return wasActive;
     }
 
     function beginRightHold() {
       // 浏览器长按会自动重复 keydown；只在首次按下时启动计时，避免反复重置阈值。
-      if (rightHoldTimer !== null || rightHoldActive || rightKeyDownTracked) return;
+      if (rightHoldTimer !== null || rightHold3xTimer !== null || rightHoldActive || rightKeyDownTracked) return;
       rightKeyDownTracked = true;
       rightHoldTimer = setTimeout(() => {
         rightHoldTimer = null;
         rightHoldActive = true;
         isFastForwardHold.value = true;
+        holdRate.value = RIGHT_HOLD_RATE;
         if (videoEl.value) videoEl.value.playbackRate = RIGHT_HOLD_RATE;
         showOSD('2 倍速播放 · 松开恢复');
       }, RIGHT_HOLD_DELAY_MS);
+      // 从按下开始累计 5 秒，升级到 3 倍速；重复 keydown 不会重置该计时。
+      rightHold3xTimer = setTimeout(() => {
+        rightHold3xTimer = null;
+        if (!rightHoldActive) return;
+        holdRate.value = RIGHT_HOLD_3X_RATE;
+        if (videoEl.value) videoEl.value.playbackRate = RIGHT_HOLD_3X_RATE;
+        showOSD('3 倍速播放 · 松开恢复');
+      }, RIGHT_HOLD_3X_DELAY_MS);
     }
 
     function releaseRightHold() {
@@ -1967,10 +1985,8 @@ const app = createApp({
       // 只处理被本播放器接管的 keydown；输入框等场景忽略 keydown 后不能被 keyup 误触发。
       if (!isArrowRight(e) || !rightKeyDownTracked) return;
       if (rightHoldTimer !== null) {
-        clearTimeout(rightHoldTimer);
-        rightHoldTimer = null;
-        rightKeyDownTracked = false;
-        // 短按保留原有快进 5 秒行为。
+        // 短按保留原有快进 5 秒行为；同时清掉尚未触发的 5 秒升级计时。
+        cancelRightHold();
         if (videoEl.value) videoEl.value.currentTime = Math.min(duration.value, videoEl.value.currentTime + 5);
         showOSD('快进 5 秒');
         return;
@@ -2196,7 +2212,7 @@ const app = createApp({
       duration,
       bufferedPercent,
       playedPercent,
-      playbackRate, isFastForwardHold, showSpeedMenu, selectSpeed,
+      playbackRate, isFastForwardHold, holdRate, showSpeedMenu, selectSpeed,
       volume,
       isMuted,
       videoResolution, resolutionText, resolutionTitle, hevcSupported,
