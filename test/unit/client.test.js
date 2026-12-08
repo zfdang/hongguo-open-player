@@ -216,7 +216,7 @@ test('shortcuts work when focus is on buttons and range inputs, and ignore text 
   assert.equal(paused, true); // not toggled
 });
 
-test('ArrowRight distinguishes short seek from hold-to-2x and restores speed on release', () => {
+test('ArrowRight hold escalates 2x to 3x after 5s and restores speed on release', () => {
   const listeners = {};
   const timers = new Map();
   let nextTimer = 0;
@@ -234,10 +234,10 @@ test('ArrowRight distinguishes short seek from hold-to-2x and restores speed on 
   state.videoEl.value = video;
   state.duration.value = 100;
   state.playbackRate.value = '1.25';
-  const holdTimers = () => [...timers.values()].filter(t => t.ms === 300);
-  const fireHold = () => {
+  const holdTimers = () => [...timers.values()].filter(t => t.ms === 300 || t.ms === 5000);
+  const fireHold = ms => {
     for (const [id, timer] of [...timers]) {
-      if (timer.ms !== 300) continue;
+      if (timer.ms !== ms) continue;
       timers.delete(id);
       timer.fn();
     }
@@ -246,29 +246,45 @@ test('ArrowRight distinguishes short seek from hold-to-2x and restores speed on 
   const release = () => listeners.keyup({ code: 'ArrowRight', key: 'ArrowRight' });
 
   press();
-  press(); // 浏览器长按产生的重复 keydown 不应重置阈值
-  assert.equal(holdTimers().length, 1);
+  press(); // 浏览器长按产生的重复 keydown 不应重置计时
+  assert.equal(holdTimers().length, 2);
   assert.equal(video.currentTime, 10);
   release();
   assert.equal(video.currentTime, 15); // 短按才快进 5 秒
   assert.equal(video.playbackRate, 1);
   assert.equal(holdTimers().length, 0);
   assert.equal(state.isFastForwardHold.value, false);
+  assert.equal(state.holdRate.value, 0);
 
   press();
-  fireHold();
+  fireHold(300);
   assert.equal(video.playbackRate, 2);
+  assert.equal(state.holdRate.value, 2);
   assert.equal(video.currentTime, 15); // 长按不执行快进
   assert.equal(state.isFastForwardHold.value, true);
+  fireHold(5000);
+  assert.equal(video.playbackRate, 3);
+  assert.equal(state.holdRate.value, 3);
+  assert.equal(video.currentTime, 15); // 升级倍速仍不快进
   release();
   assert.equal(video.playbackRate, 1.25); // 恢复用户设定的倍速
   assert.equal(state.isFastForwardHold.value, false);
+  assert.equal(state.holdRate.value, 0);
 
   press();
-  fireHold();
+  fireHold(300);
+  release(); // 不足 5 秒松开，取消尚未触发的升级
+  assert.equal(video.playbackRate, 1.25);
+  assert.equal(holdTimers().length, 0);
+  assert.equal(state.holdRate.value, 0);
+
+  press();
+  fireHold(300);
+  fireHold(5000);
   listeners.blur(); // 切走窗口可能收不到 keyup
   assert.equal(video.playbackRate, 1.25);
   assert.equal(state.isFastForwardHold.value, false);
+  assert.equal(state.holdRate.value, 0);
 
   state.viewMode.value = 'catalog';
   const before = video.currentTime;
@@ -282,6 +298,26 @@ test('ArrowRight distinguishes short seek from hold-to-2x and restores speed on 
   listeners.keyup({ code: 'ArrowRight', key: 'ArrowRight' });
   assert.equal(video.currentTime, beforeTyping); // 输入框中按下不接管，keyup 不能误快进
   assert.equal(holdTimers().length, 0);
+});
+
+test('speed menu offers 3.0x and the selected rate is applied and saved', async () => {
+  const updates = [];
+  const state = client(async (url, options) => {
+    if (url === '/api/preferences' && options) { updates.push(JSON.parse(options.body)); return response({}); }
+    return response([]);
+  });
+  const video = { currentTime: 10, playbackRate: 1 };
+  state.videoEl.value = video;
+  state.selectSpeed('3.0');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.playbackRate.value, '3.0');
+  assert.equal(video.playbackRate, 3);
+  assert.equal(state.showSpeedMenu.value, false);
+  assert.equal(updates[0].playbackRate, '3.0');
+
+  const html = fs.readFileSync(require.resolve('../../src/client/index.html'), 'utf8');
+  assert.match(html, /'0\.75', '1\.0', '1\.25', '1\.5', '2\.0', '3\.0'/);
+  assert.match(html, /isFastForwardHold \? holdRate\.toFixed\(1\)/);
 });
 
 test('clicking controls blurs them and maintains focus on .player-container', () => {
@@ -1725,4 +1761,12 @@ test('client falls back to hevc=0 when runtime onCanPlay reports 0x0 video dimen
   // Calling onCanPlay again with 0x0 after fallback must not loop or re-trigger play
   state.onCanPlay();
   assert.equal(playCalls, 1);
+});
+
+test('shortcut guide rows use a fixed key column so wrapped descriptions stay aligned', () => {
+  const css = fs.readFileSync(require.resolve('../../src/client/css/app.css'), 'utf8');
+  assert.match(css, /\.shortcut-item\s*\{[^}]*align-items:\s*flex-start/);
+  assert.match(css, /\.shortcut-item\s*\{[^}]*gap:\s*14px/);
+  assert.match(css, /\.shortcut-item \.keys\s*\{[^}]*flex:\s*0 0 116px/);
+  assert.match(css, /\.shortcut-item \.desc\s*\{[^}]*min-width:\s*0/);
 });
