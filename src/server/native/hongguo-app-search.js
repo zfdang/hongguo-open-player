@@ -2,6 +2,7 @@
 const { signedSearchRequest, parseSearchInteger, requestJson } = require('./app-source');
 const { getPlaybackDevice } = require('./playback-device');
 const { matchesSearchKeyword } = require('./search-relevance');
+const { normalizeCover } = require('./cover');
 
 const SEARCH_TAB = 11;
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -20,8 +21,8 @@ function cleanTitle(value) {
 function appCover(value) {
   const url = String(value || '').trim();
   if (!/^https?:\/\//i.test(url)) return '';
-  // The App returns HEIC variants that Chromium may not decode; leave them blank rather than a broken card.
-  return /\.heic(?:\?|$)/i.test(url) ? '' : url;
+  // 上游 HEIC / 带签名封面转换为公开 JPEG 变体，避免 Chromium 无法解码导致空白卡片。
+  return normalizeCover(url);
 }
 
 async function defaultRequest(signed, deadline) {

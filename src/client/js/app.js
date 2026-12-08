@@ -93,9 +93,21 @@ const app = createApp({
     });
     const watchedMap = ref(new Map()); // seriesId -> Set(epIndexes)
     let progressTimer = null;
+    let stallCheckTimer = null;
     let pendingResumeSec = 0;
     let progressReady = false;
     let lastNearEndPrefetch = 0;
+    // 播放停滞自动重试：记录最后一次播放进度推进的时刻与已重试次数。
+    const STALL_TIMEOUT_MS = 8000;
+    const STALL_MAX_RETRIES = 2;
+    let lastProgressAt = 0;
+    let lastProgressSec = 0;
+    let lastBufferedEnd = 0;
+    let stallRetries = 0;
+    let stallNotified = false;
+    // 连续快退/快进时以最近一次主动 seek 目标为基准，避免 media 元素尚未完成 seek 时重复定位到同一点。
+    let lastSeekTarget = null;
+    let lastSeekAt = 0;
     let theaterRequest = 0;
     let catalogScrollTop = 0;
     let fullscreenExitAt = 0;
@@ -550,9 +562,7 @@ const app = createApp({
     }
     function seekFromSlider(event) {
       if (!videoEl.value || !Number.isFinite(duration.value) || duration.value <= 0) return;
-      const target = Math.max(0, Math.min(duration.value, Number(event.target.value)));
-      videoEl.value.currentTime = target;
-      currentTime.value = target;
+      seekToTime(Number(event.target.value));
       danmakuEngine?.seek?.();
     }
     function startScrubbing(event) {
@@ -1401,6 +1411,8 @@ const app = createApp({
       danmakuKey = '';
       progressReady = false;
       pendingResumeSec = 0;
+      lastSeekTarget = null;
+      resetStallWatchdog();
       currentTime.value = 0;
       duration.value = 0;
       bufferedPercent.value = 0;
@@ -1557,12 +1569,39 @@ const app = createApp({
       keepPlayerFocus();
     }
 
+    // 以“最近一次主动 seek 的目标”为基准计算位移，避免 media 元素尚未完成上一次 seek 时反复定位到同一点。
+    function seekToTime(target) {
+      const video = videoEl.value;
+      if (!video) return;
+      if (Number.isFinite(duration.value) && duration.value > 0) {
+        target = Math.max(0, Math.min(duration.value, target));
+      } else {
+        target = Math.max(0, target);
+      }
+      lastSeekTarget = target;
+      lastSeekAt = Date.now();
+      video.currentTime = target;
+      currentTime.value = target;
+      lastProgressAt = Date.now();
+      lastProgressSec = target;
+    }
+
+    function seekByDelta(delta) {
+      const video = videoEl.value;
+      if (!video) return;
+      // 连续按键间隔很短时沿用上一次目标，保证多次快退可以持续累加。
+      const base = lastSeekTarget !== null && Date.now() - lastSeekAt < 1500
+        ? lastSeekTarget
+        : (Number(video.currentTime) || 0);
+      seekToTime(base + delta);
+    }
+
     function seekByClick(e) {
       if (!videoEl.value || !duration.value) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const clickX = e.clientX - rect.left;
       const targetPercent = Math.max(0, Math.min(1, clickX / rect.width));
-      videoEl.value.currentTime = targetPercent * duration.value;
+      seekToTime(targetPercent * duration.value);
       keepPlayerFocus();
     }
 
@@ -1662,6 +1701,7 @@ const app = createApp({
       markWatched(activeEpisodeIndex.value);
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
       isBuffering.value = false;
+      notePlaybackProgress();
       reportClientLog('INFO', `播放器起播: 《${activeSeries.value?.series_title || ''}》 第 ${activeEpisodeIndex.value} 集`);
       resetControlsTimer();
     }
@@ -1741,6 +1781,7 @@ const app = createApp({
       if (event && event.target !== videoEl.value) return;
       if (videoEl.value) {
         currentTime.value = videoEl.value.currentTime || 0;
+        notePlaybackProgress();
         const rate = Number(videoEl.value.playbackRate) || 1;
         const remaining = (duration.value - currentTime.value) / rate;
         if (isPlaying.value && Number.isFinite(remaining) && remaining > 0 && remaining <= 45 && Date.now() - lastNearEndPrefetch >= 20000) {
@@ -1855,17 +1896,81 @@ const app = createApp({
       }
     }
 
-    function retryCurrentEpisode() {
+    function notePlaybackProgress() {
+      const t = Number(videoEl.value?.currentTime) || 0;
+      if (t > lastProgressSec + 0.05) {
+        lastProgressSec = t;
+        lastProgressAt = Date.now();
+        stallRetries = 0;
+        stallNotified = false;
+      } else if (lastProgressAt === 0) {
+        lastProgressAt = Date.now();
+      }
+    }
+
+    function resetStallWatchdog() {
+      lastProgressAt = 0;
+      lastProgressSec = 0;
+      lastBufferedEnd = 0;
+      stallRetries = 0;
+      stallNotified = false;
+    }
+
+    function checkPlaybackStall() {
+      if (viewMode.value !== 'theater' || !isPlaying.value || isScrubbing.value || videoErrorMessage.value) return;
+      const video = videoEl.value;
+      if (!video || video.paused || bytevc2Session || bytevc2FallbackActive) return;
+      if (!Number.isFinite(duration.value) || duration.value <= 0) return;
+      const stalledMs = Date.now() - lastProgressAt;
+      if (lastProgressAt === 0 || stalledMs < STALL_TIMEOUT_MS) return;
+      // 缓冲末端仍在增长时属于正常慢速加载，不触发重试；缓冲不动且进度不动才是卡死。
+      let bufferedEnd = 0;
+      try {
+        if (video.buffered && video.buffered.length > 0) {
+          bufferedEnd = Number(video.buffered.end(video.buffered.length - 1)) || 0;
+        }
+      } catch (_) {}
+      if (bufferedEnd > lastBufferedEnd + 0.5) {
+        lastBufferedEnd = bufferedEnd;
+        lastProgressAt = Date.now();
+        return;
+      }
+      const position = Number(video.currentTime) || 0;
+      const context = `ep=${activeEpisodeIndex.value}, pos=${position.toFixed(1)}/${Number(duration.value).toFixed(1)}, buffered=${bufferedEnd.toFixed(1)}, readyState=${video.readyState ?? 'n/a'}, networkState=${video.networkState ?? 'n/a'}, err=${video.error?.code ?? 'none'}, stalledMs=${stalledMs}`;
+      if (stallRetries >= STALL_MAX_RETRIES) {
+        if (!stallNotified) {
+          stallNotified = true;
+          reportClientLog('ERROR', `播放停滞，自动重试已达上限，停止重试: ${context}`);
+          videoErrorMessage.value = '播放长时间停滞，自动重试未恢复；请点击“重试本集”或切换分集';
+        }
+        return;
+      }
+      stallRetries++;
+      reportClientLog('WARN', `播放停滞，自动重试 ${stallRetries}/${STALL_MAX_RETRIES}: ${context}`);
+      showOSD(`播放停滞，自动重试 ${stallRetries}/${STALL_MAX_RETRIES}`);
+      lastProgressAt = Date.now();
+      lastProgressSec = position;
+      if (position > 0) pendingResumeSec = position;
+      reloadCurrentStream();
+    }
+
+    function reloadCurrentStream() {
       bytevc2Session?.stop();
       bytevc2Session = null;
       bytevc2Fallback = null;
       bytevc2FallbackActive = false;
       videoErrorMessage.value = '';
+      lastSeekTarget = null;
       streamRefreshTick.value++;
       if (videoEl.value) {
         videoEl.value.load();
         videoEl.value.play().catch(console.error);
       }
+    }
+
+    function retryCurrentEpisode() {
+      resetStallWatchdog();
+      reloadCurrentStream();
     }
 
     // ================= 辅助工具方法 =================
@@ -1987,7 +2092,7 @@ const app = createApp({
       if (rightHoldTimer !== null) {
         // 短按保留原有快进 5 秒行为；同时清掉尚未触发的 5 秒升级计时。
         cancelRightHold();
-        if (videoEl.value) videoEl.value.currentTime = Math.min(duration.value, videoEl.value.currentTime + 5);
+        seekByDelta(5);
         showOSD('快进 5 秒');
         return;
       }
@@ -2075,7 +2180,7 @@ const app = createApp({
           playNextEpisode();
         } else if (e.code === 'ArrowLeft' || e.key === 'ArrowLeft') {
           e.preventDefault();
-          if (videoEl.value) videoEl.value.currentTime = Math.max(0, videoEl.value.currentTime - 5);
+          seekByDelta(-5);
           showOSD('快退 5 秒');
         } else if (isArrowRight(e)) {
           e.preventDefault();
@@ -2163,10 +2268,13 @@ const app = createApp({
           saveProgressNow();
         }
       }, 4000);
+      // 每 2 秒检查一次播放进度，停滞超时后自动重试本集
+      stallCheckTimer = setInterval(checkPlaybackStall, 2000);
     });
 
     onUnmounted(() => {
       bytevc2Session?.stop();
+      clearInterval(stallCheckTimer);
       stopDanmakuAnimation();
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
@@ -2248,6 +2356,8 @@ const app = createApp({
       onTimeUpdate,
       onEnded,
       onVideoError,
+      checkPlaybackStall,
+      notePlaybackProgress,
       retryCurrentEpisode,
       formatTime,
       isEpisodeWatched,

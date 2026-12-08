@@ -1770,3 +1770,98 @@ test('shortcut guide rows use a fixed key column so wrapped descriptions stay al
   assert.match(css, /\.shortcut-item \.keys\s*\{[^}]*flex:\s*0 0 116px/);
   assert.match(css, /\.shortcut-item \.desc\s*\{[^}]*min-width:\s*0/);
 });
+
+test('repeated ArrowLeft accumulates rewinds even before the media element reports the seek', () => {
+  const listeners = {};
+  let now = 1000;
+  const state = client(async () => response([]), {
+    Date: class { static now() { return now; } },
+    window: { addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener() {} }
+  });
+  state.mountForTest();
+  state.viewMode.value = 'theater';
+  state.duration.value = 200;
+  // 模拟浏览器 seek 尚未生效：读取 currentTime 仍返回旧位置
+  let reported = 100;
+  const video = {
+    get currentTime() { return reported; },
+    set currentTime(_) { /* seek 异步完成前不更新读取值 */ },
+    paused: false,
+    play() { return Promise.resolve(); }
+  };
+  state.videoEl.value = video;
+  const press = () => listeners.keydown({ target: { tagName: 'DIV' }, code: 'ArrowLeft', key: 'ArrowLeft', preventDefault() {} });
+  press();
+  assert.equal(state.currentTime.value, 95);
+  press();
+  assert.equal(state.currentTime.value, 90);
+  press();
+  assert.equal(state.currentTime.value, 85);
+  assert.equal(reported, 100); // 媒体元素本身确实尚未完成 seek
+
+  // 超过累计窗口后重新以媒体元素当前位置为准
+  now += 2000;
+  reported = 60;
+  press();
+  assert.equal(state.currentTime.value, 55);
+});
+
+test('playback stall auto-retries with a bounded budget and a stable buffer does not retry', () => {
+  let now = 1000;
+  const logs = [];
+  let loads = 0;
+  const state = client(async (url, options) => {
+    if (url === '/api/client-log') logs.push(JSON.parse(options.body));
+    return response({});
+  }, {
+    Date: class { static now() { return now; } },
+    window: { addEventListener() {}, removeEventListener() {} }
+  });
+  state.viewMode.value = 'theater';
+  state.isPlaying.value = true;
+  state.duration.value = 100;
+  state.activeEpisodes.value = [{ vid: '101', vid_index: 1 }];
+  state.activeEpisodeIndex.value = 1;
+  const video = {
+    currentTime: 20, paused: false, buffered: { length: 0 },
+    readyState: 3, networkState: 1,
+    load() { loads++; }, play() { return Promise.resolve(); }
+  };
+  state.videoEl.value = video;
+  state.notePlaybackProgress();
+
+  state.checkPlaybackStall();
+  assert.equal(loads, 0);
+
+  // 缓冲末端仍在增长：视为正常慢速加载
+  video.buffered = { length: 1, end: () => 30 };
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 0);
+
+  // 缓冲不再增长且进度冻结：触发第一次自动重试，并从停滞位置续播
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 1);
+  assert.match(state.currentStreamUrl.value, /refresh=1/);
+  assert.equal(logs.filter(l => /播放停滞，自动重试 1\/2/.test(l.message)).length, 1);
+  assert.ok(logs.some(l => /pos=20\.0\/100\.0/.test(l.message)), '日志需要保留可诊断的进度与状态元数据');
+
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 2);
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 2); // 上限后不再重试
+  assert.match(state.videoErrorMessage.value, /自动重试未恢复/);
+  assert.equal(logs.filter(l => l.level === 'ERROR' && /已达上限/.test(l.message)).length, 1);
+
+  // 进度恢复后预算清零，后续新的停滞可以再次重试
+  video.currentTime = 25;
+  state.onTimeUpdate();
+  state.videoErrorMessage.value = '';
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 3);
+  assert.equal(state.videoErrorMessage.value, '');
+});
