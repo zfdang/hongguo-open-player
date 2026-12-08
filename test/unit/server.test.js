@@ -229,3 +229,27 @@ test('device API returns current device and supports manual reset to rotate devi
   const afterDevice = await afterRes.json();
   assert.equal(afterDevice.device_id, resetData.device.device_id);
 });
+
+test('opening a path with no system launcher installed does not crash the server', async () => {
+  const { spawnSync } = require('node:child_process');
+  const path = require('node:path');
+  const script = `
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    delete process.env.NODE_ENV; delete process.env.CI;
+    const { startServer } = require(${JSON.stringify(path.join(__dirname, '../../src/server'))});
+    (async () => {
+      const { server, port } = await startServer(0);
+      const home = await fetch('http://127.0.0.1:' + port + '/');
+      const cookie = home.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+      const res = await fetch('http://127.0.0.1:' + port + '/api/system/open-log-dir', { method: 'POST', headers: { cookie } });
+      await new Promise(r => setTimeout(r, 300));
+      console.log('alive ' + res.status);
+      server.close(); process.exit(0);
+    })();
+  `;
+  const env = { ...process.env, PATH: path.join(require('node:os').tmpdir(), 'no-such-bin-dir') };
+  delete env.NODE_ENV; delete env.CI;
+  const result = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /alive 200/);
+});

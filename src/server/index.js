@@ -407,8 +407,13 @@ async function openSystemPath(targetPath, isDirectory = false) {
       } else {
         child = spawn('xdg-open', [targetPath], { detached: true, stdio: 'ignore' });
       }
-      if (child && typeof child.unref === 'function') {
-        child.unref();
+      if (child) {
+        // A missing launcher (e.g. no xdg-open on Linux) is reported asynchronously
+        // as an 'error' event; without a listener it crashes the whole server.
+        child.on('error', err => {
+          logger.error('System', `调用系统命令打开路径失败: ${err.message}`);
+        });
+        if (typeof child.unref === 'function') child.unref();
       }
       opened = true;
     } catch (err) {
