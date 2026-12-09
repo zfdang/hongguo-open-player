@@ -105,6 +105,12 @@ const app = createApp({
     let lastBufferedEnd = 0;
     let stallRetries = 0;
     let stallNotified = false;
+    // 首帧加载停滞自动重试：元数据到达前 duration 仍为 0，基于播放进度的看门狗不适用。
+    const INITIAL_LOAD_TIMEOUT_MS = 8000;
+    const INITIAL_LOAD_MAX_RETRIES = 2;
+    let initialLoadStartedAt = 0;
+    let initialLoadRetries = 0;
+    let initialLoadNotified = false;
     // 连续快退/快进时以最近一次主动 seek 目标为基准，避免 media 元素尚未完成 seek 时重复定位到同一点。
     let lastSeekTarget = null;
     let lastSeekAt = 0;
@@ -1702,7 +1708,8 @@ const app = createApp({
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
       isBuffering.value = false;
       notePlaybackProgress();
-      reportClientLog('INFO', `播放器起播: 《${activeSeries.value?.series_title || ''}》 第 ${activeEpisodeIndex.value} 集`);
+      // play 事件只代表播放指令生效，不能等同于首帧/元数据已就绪，避免排障时误判。
+      reportClientLog('INFO', `播放器起播: 《${activeSeries.value?.series_title || ''}》 第 ${activeEpisodeIndex.value} 集, playEventOnly=true, duration=${duration.value}, readyState=${videoEl.value?.readyState ?? 'n/a'}`);
       resetControlsTimer();
     }
 
@@ -1751,6 +1758,14 @@ const app = createApp({
       if (videoEl.value) {
         progressReady = true;
         duration.value = videoEl.value.duration || 0;
+        if (duration.value > 0) {
+          // 元数据到达后交由基于播放进度的看门狗接管，首帧阶段的计时与预算作废。
+          initialLoadStartedAt = 0;
+          initialLoadRetries = 0;
+          initialLoadNotified = false;
+          lastBufferedEnd = 0;
+          lastProgressAt = Date.now();
+        }
         if (videoEl.value.videoWidth && videoEl.value.videoHeight) {
           videoResolution.value = {
             width: videoEl.value.videoWidth,
@@ -1914,13 +1929,52 @@ const app = createApp({
       lastBufferedEnd = 0;
       stallRetries = 0;
       stallNotified = false;
+      initialLoadRetries = 0;
+      initialLoadNotified = false;
+      initialLoadStartedAt = Date.now();
     }
 
     function checkPlaybackStall() {
       if (viewMode.value !== 'theater' || !isPlaying.value || isScrubbing.value || videoErrorMessage.value) return;
       const video = videoEl.value;
-      if (!video || video.paused || bytevc2Session || bytevc2FallbackActive) return;
-      if (!Number.isFinite(duration.value) || duration.value <= 0) return;
+      if (!video || bytevc2Session || bytevc2FallbackActive) return;
+
+      // 首帧加载阶段：loadedmetadata 尚未到达，duration 仍为 0，无法用播放进度判断停滞。
+      if (!Number.isFinite(duration.value) || duration.value <= 0) {
+        if (!initialLoadStartedAt) return;
+        const waitedMs = Date.now() - initialLoadStartedAt;
+        if (waitedMs < INITIAL_LOAD_TIMEOUT_MS) return;
+        let bufferedEnd = 0;
+        try {
+          if (video.buffered && video.buffered.length > 0) {
+            bufferedEnd = Number(video.buffered.end(video.buffered.length - 1)) || 0;
+          }
+        } catch (_) {}
+        if (bufferedEnd > lastBufferedEnd + 0.5) {
+          lastBufferedEnd = bufferedEnd;
+          initialLoadStartedAt = Date.now();
+          return;
+        }
+        const context = `phase=initial, ep=${activeEpisodeIndex.value}, buffered=${bufferedEnd.toFixed(1)}, `
+          + `readyState=${video.readyState ?? 'n/a'}, networkState=${video.networkState ?? 'n/a'}, `
+          + `err=${video.error?.code ?? 'none'}, duration=${duration.value}, waitedMs=${waitedMs}`;
+        if (initialLoadRetries >= INITIAL_LOAD_MAX_RETRIES) {
+          if (!initialLoadNotified) {
+            initialLoadNotified = true;
+            reportClientLog('ERROR', `首帧加载停滞，自动重试已达上限，停止重试: ${context}`);
+            videoErrorMessage.value = '视频长时间无法加载，自动重试未恢复；请点击“重试本集”或切换分集';
+          }
+          return;
+        }
+        initialLoadRetries++;
+        reportClientLog('WARN', `首帧加载停滞，自动重试 ${initialLoadRetries}/${INITIAL_LOAD_MAX_RETRIES}: ${context}`);
+        showOSD(`视频加载停滞，自动重试 ${initialLoadRetries}/${INITIAL_LOAD_MAX_RETRIES}`);
+        initialLoadStartedAt = Date.now();
+        reloadCurrentStream();
+        return;
+      }
+
+      if (video.paused) return;
       const stalledMs = Date.now() - lastProgressAt;
       if (lastProgressAt === 0 || stalledMs < STALL_TIMEOUT_MS) return;
       // 缓冲末端仍在增长时属于正常慢速加载，不触发重试；缓冲不动且进度不动才是卡死。
@@ -2358,6 +2412,7 @@ const app = createApp({
       onVideoError,
       checkPlaybackStall,
       notePlaybackProgress,
+      resetStallWatchdog,
       retryCurrentEpisode,
       formatTime,
       isEpisodeWatched,

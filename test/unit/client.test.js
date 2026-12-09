@@ -1865,3 +1865,58 @@ test('playback stall auto-retries with a bounded budget and a stable buffer does
   assert.equal(loads, 3);
   assert.equal(state.videoErrorMessage.value, '');
 });
+
+test('initial load stall retries before metadata arrives and resets budget on episode change', () => {
+  let now = 1000;
+  const logs = [];
+  let loads = 0;
+  const state = client(async (url, options) => {
+    if (url === '/api/client-log') logs.push(JSON.parse(options.body));
+    return response({});
+  }, {
+    Date: class { static now() { return now; } },
+    window: { addEventListener() {}, removeEventListener() {} }
+  });
+  state.viewMode.value = 'theater';
+  state.isPlaying.value = true;
+  state.duration.value = 0; // 元数据未到达，原看门狗会因 duration<=0 直接跳过
+  state.activeEpisodes.value = [{ vid: '101', vid_index: 1 }, { vid: '102', vid_index: 2 }];
+  state.activeEpisodeIndex.value = 1;
+  const video = {
+    currentTime: 0, paused: false, buffered: { length: 0 },
+    readyState: 0, networkState: 2, duration: 100,
+    videoWidth: 1080, videoHeight: 1920, volume: 1, muted: false, playbackRate: 1,
+    load() { loads++; }, play() { return Promise.resolve(); }
+  };
+  state.videoEl.value = video;
+  state.notePlaybackProgress();
+  state.resetStallWatchdog(); // 切集时启动首帧计时
+
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 1);
+  assert.match(state.currentStreamUrl.value, /refresh=1/);
+  assert.equal(logs.filter(l => /首帧加载停滞，自动重试 1\/2/.test(l.message)).length, 1);
+  assert.ok(logs.some(l => /phase=initial/.test(l.message) && /waitedMs=9000/.test(l.message)),
+    '日志需要保留首帧阶段的诊断元数据，避免再次出现无法定位的卡死');
+
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 2);
+
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 2); // 上限后不再重试
+  assert.match(state.videoErrorMessage.value, /无法加载/);
+  assert.equal(logs.filter(l => l.level === 'ERROR' && /首帧加载停滞，自动重试已达上限/.test(l.message)).length, 1);
+
+  // 切集后预算清零，新的首帧停滞可再次自动重试
+  state.videoErrorMessage.value = '';
+  state.switchEpisode({ vid_index: 2, vid: '102' });
+  state.videoEl.value = video;
+  state.onPlay(); // 切集后新 video 的 play 事件会重新置 isPlaying=true
+  now += 9000;
+  state.checkPlaybackStall();
+  assert.equal(loads, 3);
+  assert.equal(logs.filter(l => /首帧加载停滞，自动重试 1\/2/.test(l.message)).length, 2);
+});
