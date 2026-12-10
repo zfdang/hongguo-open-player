@@ -167,6 +167,89 @@ test('client disconnection during streaming does not delete valid cached streami
   assert.ok(service.plans.has('vid-disconnect:auto'));
 });
 
+test('getStreamingPlan refreshes upstream once when every candidate fails with CDN 302', async () => {
+  const service = new StreamService();
+  const appSource = require('../../src/server/native/app-source');
+  const rangeMedia = require('../../src/server/services/rangeMedia');
+  const originalFetch = appSource.fetchAppPlayUrl;
+  const originalClear = appSource.clearEntryCache;
+  const originalPrepare = rangeMedia.prepareRangeMedia;
+
+  const fetchOptions = [];
+  let clearedVid = null;
+  let prepareCalls = 0;
+  const workingPlan = { size: 1234, bytes: 1234, read: async function* () {} };
+  appSource.fetchAppPlayUrl = async (_vid, options) => {
+    fetchOptions.push(options);
+    return {
+      variants: [
+        { url: fetchOptions.length === 1 ? 'http://cdn1.example/302.mp4' : 'http://cdn2.example/working.mp4' }
+      ]
+    };
+  };
+  appSource.clearEntryCache = vid => { clearedVid = vid; };
+  rangeMedia.prepareRangeMedia = async variant => {
+    prepareCalls++;
+    if (variant.url.includes('302')) throw Object.assign(new Error('Request failed with status code 302'), { code: 'ERR_BAD_RESPONSE', status: 302 });
+    return workingPlan;
+  };
+
+  try {
+    const plan = await service.getStreamingPlan('vid-302', 'auto', new AbortController().signal);
+    assert.equal(plan, workingPlan);
+    assert.equal(clearedVid, 'vid-302');
+    assert.equal(fetchOptions.length, 2);
+    assert.equal(fetchOptions[0].refresh, false);
+    assert.equal(fetchOptions[1].refresh, true);
+    assert.equal(prepareCalls, 2);
+  } finally {
+    appSource.fetchAppPlayUrl = originalFetch;
+    appSource.clearEntryCache = originalClear;
+    rangeMedia.prepareRangeMedia = originalPrepare;
+  }
+});
+
+test('getStreamingPlan stops after one upstream refresh when CDN 302 persists', async () => {
+  const service = new StreamService();
+  const appSource = require('../../src/server/native/app-source');
+  const rangeMedia = require('../../src/server/services/rangeMedia');
+  const originalFetch = appSource.fetchAppPlayUrl;
+  const originalPrepare = rangeMedia.prepareRangeMedia;
+  let fetchCalls = 0;
+  appSource.fetchAppPlayUrl = async () => { fetchCalls++; return { variants: [{ url: 'http://cdn.example/302.mp4' }] }; };
+  rangeMedia.prepareRangeMedia = async () => {
+    throw Object.assign(new Error('Request failed with status code 302'), { code: 'ERR_BAD_RESPONSE', status: 302 });
+  };
+
+  try {
+    await assert.rejects(
+      service.getStreamingPlan('vid-302-bad', 'auto', new AbortController().signal),
+      /status code 302/
+    );
+    assert.equal(fetchCalls, 2, 'only the initial fetch and one refresh are allowed');
+  } finally {
+    appSource.fetchAppPlayUrl = originalFetch;
+    rangeMedia.prepareRangeMedia = originalPrepare;
+  }
+});
+
+test('handleStream converts CDN 302 failures into a localized client error', async () => {
+  const { EventEmitter } = require('node:events');
+  const service = new StreamService();
+  service.getStreamingPlan = async () => {
+    throw Object.assign(new Error('Request failed with status code 302'), { code: 'ERR_BAD_RESPONSE', status: 302 });
+  };
+  const res = new EventEmitter();
+  const headers = {};
+  let body = '';
+  res.writeHead = (status, value) => { res.status = status; Object.assign(headers, value); };
+  res.end = chunk => { body += chunk; res.writableEnded = true; };
+  await service.handleStream({ headers: { range: 'bytes=0-' }, query: {} }, res, 'vid-302-client');
+  assert.equal(res.status, 500);
+  assert.equal(headers['X-Stream-Error-Code'], 'CDN_REDIRECT');
+  assert.deepEqual(JSON.parse(body), { code: 'CDN_REDIRECT', error: '片源地址跳转异常，请稍后重试或切换分集' });
+});
+
 test('getStreamingPlan falls back to next candidate when first candidate returns RANGE_UNSUPPORTED', async () => {
   const service = new StreamService();
   const appSource = require('../../src/server/native/app-source');
