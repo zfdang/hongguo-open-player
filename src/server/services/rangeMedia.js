@@ -6,7 +6,10 @@ const logger = require('./logger');
 
 async function prepareRangeMedia(variant, requestOptions, signal) {
   const headers = { 'Accept-Encoding': 'identity', ...(variant.userAgent ? { 'User-Agent': variant.userAgent } : {}) };
-  const options = { ...requestOptions(variant.url), maxRedirects: 0, headers, signal,
+  // Keep the guarded redirect policy from webMediaRequestOptions: CDN nodes may
+  // answer Range requests with a 302 to a signed media URL. beforeRedirect
+  // validates every Location before axios follows it.
+  const options = { ...requestOptions(variant.url), headers, signal,
     timeout: 15000, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024 };
   let total;
   let prefix;

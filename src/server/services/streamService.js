@@ -10,6 +10,11 @@ const { normalizeDownloadQuality } = require('../native/download-quality');
 const { webMediaRequestOptions } = require('../native/web-media-guard');
 const logger = require('./logger');
 
+function isRedirectFailure(error) {
+  const status = Number(error?.status ?? error?.response?.status);
+  return Number.isInteger(status) && status >= 300 && status < 400;
+}
+
 class StreamService {
   constructor(options = {}) {
     const { requestOptions = webMediaRequestOptions, transcode = transcodeBytevc2, progressiveTranscode = streamBytevc2 } = options;
@@ -45,7 +50,8 @@ class StreamService {
       'Accept-Encoding': 'identity'
     };
 
-    const guarded = { ...this.requestOptions(url), maxRedirects: 0 };
+    // Let webMediaRequestOptions validate and follow CDN 302s to signed URLs.
+    const guarded = { ...this.requestOptions(url) };
     const fragments = new AbortController();
     const transferSignal = signal ? AbortSignal.any([signal, fragments.signal]) : fragments.signal;
     const tasks = [];
@@ -384,12 +390,12 @@ class StreamService {
   /**
    * 处理 HTTP Range 播放请求 (边下边解边播的核心接口)
    */
-  async getStreamingPlan(vid, quality, signal, minValidityMs = 0, nextVids = [], progressive = false, allowHevc = true) {
+  async getStreamingPlan(vid, quality, signal, minValidityMs = 0, nextVids = [], progressive = false, allowHevc = true, refreshedAfterRedirect = false) {
     const key = this.cacheKey(vid, quality, allowHevc);
     const cached = this.plans.get(key);
     if (cached && (cached.active || cached.expires > Date.now() + minValidityMs)) { this.plans.delete(key); this.plans.set(key, cached); return cached.plan; }
     const t0 = Date.now();
-    logger.info('StreamService', `开始构建流式分片播放计划: vid=${vid}, quality=${quality}`);
+    logger.info('StreamService', `开始构建流式分片播放计划: vid=${vid}, quality=${quality}, refreshedAfterRedirect=${refreshedAfterRedirect}`);
     const info = await appSource.fetchAppPlayUrl(vid, {
       quality,
       allowLowerQuality: true,
@@ -398,6 +404,7 @@ class StreamService {
       allowHevcTranscode: this.canTranscodeHevc(),
       signal,
       nextVids,
+      refresh: refreshedAfterRedirect,
     });
     if (this.needsTranscode(info.codec, allowHevc)) {
       const progressiveOk = progressive && Number.isFinite(info.duration) && info.duration > 0 && info.duration <= 86400;
@@ -435,6 +442,15 @@ class StreamService {
     if (hasRangeUnsupported) {
       logger.warn('StreamService', `所有候选CDN节点均不支持Range，回退至内存缓冲模式: vid=${vid}`);
       return null;
+    }
+    // A cached upstream entry can point every variant at a CDN edge that now
+    // answers Range requests with 302. One upstream refresh picks a fresh edge;
+    // bound the recursion so a genuinely broken episode fails fast.
+    if (isRedirectFailure(lastError) && !refreshedAfterRedirect) {
+      logger.warn('StreamService', `CDN 302 跳转失败，刷新上游取址后重试一次: vid=${vid}`);
+      this.plans.delete(key);
+      appSource.clearEntryCache?.(vid);
+      return this.getStreamingPlan(vid, quality, signal, minValidityMs, nextVids, progressive, allowHevc, true);
     }
     throw lastError || new Error('视频源不可用');
   }
@@ -615,17 +631,18 @@ class StreamService {
         error.message === 'Playback disconnected';
 
       if (!isClientAbort) {
-        logger.error('StreamService', `流媒体播放异常 vid=${vid}: ${error.message}`, { code: error.code || 'STREAM_ERROR', status: error.status || 500, quality, allowHevc, mse: req.query?.mse || '' });
+        const redirectFailure = isRedirectFailure(error);
+        const message = redirectFailure ? '片源地址跳转异常，请稍后重试或切换分集' : (error.message || '视频源加载失败，请稍后重试');
+        const code = redirectFailure ? 'CDN_REDIRECT' : (error.code || 'STREAM_ERROR');
+        const status = error.status >= 400 && error.status < 600 ? error.status : 500;
+        logger.error('StreamService', `流媒体播放异常 vid=${vid}: ${error.message}`, { code: error.code || 'STREAM_ERROR', status: error.status || 500, responseCode: code, quality, allowHevc, mse: req.query?.mse || '' });
         if (!res.destroyed) {
           if (!res.headersSent) {
-            res.writeHead(error.status >= 400 && error.status < 600 ? error.status : 500, {
+            res.writeHead(status, {
               'Content-Type': 'application/json',
-              'X-Stream-Error-Code': error.code || 'STREAM_ERROR',
+              'X-Stream-Error-Code': code,
             });
-            res.end(JSON.stringify({
-              code: error.code || 'STREAM_ERROR',
-              error: error.message || '视频源加载失败，请稍后重试',
-            }));
+            res.end(JSON.stringify({ code, error: message }));
           }
           else res.destroy(error);
         }

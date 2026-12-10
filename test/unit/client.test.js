@@ -1145,6 +1145,26 @@ test('onVideoError displays custom stream error when probe reports other server 
   assert.match(state.videoErrorMessage.value, /HEVC 视频扩展/);
 });
 
+test('onVideoError refreshes once on CDN 302 and then shows a localized error', async () => {
+  let loads = 0;
+  const state = client(async url => url.startsWith('/api/stream/')
+    ? { ok: false, status: 500, json: async () => ({ code: 'CDN_REDIRECT', error: '片源地址跳转异常，请稍后重试或切换分集' }) }
+    : response({}));
+  state.activeSeries.value = { series_id: '1', series_title: '测试短剧' };
+  state.activeEpisodes.value = [{ vid: 'vid-302', vid_index: 1 }];
+  state.activeEpisodeIndex.value = 1;
+  state.videoEl.value = { error: { code: 4, message: 'Format error' }, load() { loads++; }, play: async () => {} };
+
+  await state.onVideoError();
+  assert.equal(loads, 1);
+  assert.match(state.currentStreamUrl.value, /refresh=1/);
+  assert.equal(state.videoErrorMessage.value, '');
+
+  await state.onVideoError();
+  assert.equal(loads, 1, 'auto retry is bounded to one attempt');
+  assert.match(state.videoErrorMessage.value, /片源地址跳转异常，自动重试未恢复/);
+});
+
 
 
 

@@ -111,6 +111,9 @@ const app = createApp({
     let initialLoadStartedAt = 0;
     let initialLoadRetries = 0;
     let initialLoadNotified = false;
+    // CDN 302 自动刷新：与停滞重试相互独立，仅在片源探测明确报 CDN_REDIRECT 时使用。
+    const CDN_REDIRECT_MAX_RETRIES = 1;
+    let cdnRedirectRetries = 0;
     // 连续快退/快进时以最近一次主动 seek 目标为基准，避免 media 元素尚未完成 seek 时重复定位到同一点。
     let lastSeekTarget = null;
     let lastSeekAt = 0;
@@ -1892,6 +1895,14 @@ const app = createApp({
                 videoErrorMessage.value = errData.error || '当前设备不支持 HEVC (H.265) 硬件解码，且本集暂无兼容片源';
               } else if (errData?.code === 'BYTEVC2_TRANSCODER_UNAVAILABLE' || errData?.code === 'BYTEVC2_TRANSCODE_FAILED') {
                 videoErrorMessage.value = errData.error || 'ByteVC2 视频转换失败，请重试';
+              } else if (errData?.code === 'CDN_REDIRECT') {
+                if (cdnRedirectRetries < CDN_REDIRECT_MAX_RETRIES) {
+                  cdnRedirectRetries++;
+                  reportClientLog('WARN', `片源地址跳转(302)，自动刷新重试 ${cdnRedirectRetries}/${CDN_REDIRECT_MAX_RETRIES}`);
+                  reloadCurrentStream();
+                } else {
+                  videoErrorMessage.value = '片源地址跳转异常，自动重试未恢复；请点击“重试本集”或切换分集';
+                }
               } else if (errData?.error) {
                 videoErrorMessage.value = `${errData.error}；请检查网络或重试切换分集`;
               }
@@ -1932,6 +1943,7 @@ const app = createApp({
       initialLoadRetries = 0;
       initialLoadNotified = false;
       initialLoadStartedAt = Date.now();
+      cdnRedirectRetries = 0;
     }
 
     function checkPlaybackStall() {

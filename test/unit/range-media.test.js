@@ -82,3 +82,40 @@ test('prefetch handles short files and rejects malformed range responses', async
   malformed = true;
   await assert.rejects(prepareRangeMedia(variant, () => ({}), new AbortController().signal), /Invalid CDN size probe/);
 });
+
+test('guarded redirects are followed so a CDN 302 to a signed URL still serves ranges', async t => {
+  const key = crypto.randomBytes(16);
+  const encrypted = encryptedMp4(crypto.randomBytes(2048 + 7), key, crypto.randomBytes(8));
+  let redirects = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/redirect')) {
+      redirects++;
+      res.writeHead(302, { Location: '/media' });
+      res.end();
+      return;
+    }
+    const [, a, b] = req.headers.range.match(/bytes=(\d+)-(\d+)/);
+    const from = Number(a), to = Math.min(Number(b), encrypted.length - 1);
+    res.writeHead(206, { 'Content-Range': `bytes ${from}-${to}/${encrypted.length}` });
+    res.end(encrypted.subarray(from, to + 1));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const variant = { url: `http://127.0.0.1:${server.address().port}/redirect`, contentKey: key };
+  const plan = await prepareRangeMedia(variant, () => ({ maxRedirects: 5 }), new AbortController().signal);
+  assert.ok(redirects > 0, 'the 302 must have been followed');
+  assert.equal(plan.size, decryptMp4Buffer(encrypted, key).length);
+});
+
+test('redirect limits from the guarded request options are preserved', async t => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(302, { Location: '/loop' });
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await assert.rejects(
+    prepareRangeMedia({ url: `http://127.0.0.1:${server.address().port}/redirect` }, () => ({ maxRedirects: 0 }), new AbortController().signal),
+    /status code 302/
+  );
+});
