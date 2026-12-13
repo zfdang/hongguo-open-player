@@ -77,7 +77,7 @@ test('real transport refreshes cookies on HTTP 200 empty bodies and sends them o
     calls++;
     return { status: 200, statusText: 'OK', config,
       headers: { 'x-tt-logid': `trace-${calls}`, 'set-cookie': calls === 1
-        ? ['primary=PRIVATE_PRIMARY; Domain=snssdk.com; Path=/']
+        ? ['primary=PRIVATE_PRIMARY; Path=/']
         : calls === 2 ? ['sid=TOP_SECRET; Domain=fqnovel.com; Path=/; Max-Age=3600'] : [] },
       data: calls <= 2 ? '' : JSON.stringify({ code: 0, data: { '123456': { video_model: { video_list: [{
         codec_type: 'h264', definition: '1080p', vwidth: 1080, vheight: 1920,

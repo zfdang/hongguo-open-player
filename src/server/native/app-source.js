@@ -6,34 +6,16 @@
 // bounded HTTPS transport; exact episode matching; supported codec selection.
 // Crypto tables and SDK protocol constants below are not user credentials.
 const crypto = require('node:crypto');
-const { gzipSync } = require('node:zlib');
 const logger = require('../services/logger');
 const { getPlaybackDevice } = require('./playback-device');
 const { deviceKey } = require('./device-session');
 const sm3 = require('./sm3');
-const { PlayerSigner } = require('./argus');
 const { signPlaybackV5 } = require('./v5-sign');
 const { normalizeDownloadQuality, meetsDownloadQuality } = require('./download-quality');
 const localId = () => String(1000000000000000n + BigInt('0x' + crypto.randomBytes(6).toString('hex')));
 const PROCESS_NONCE = crypto.randomBytes(18).toString('base64url');
 const PROCESS_STARTED = Date.now();
-const VIDEO_API = 'https://reading.snssdk.com/novel/player/multi_video_model/player/v1';
-const VIDEO_API_FALLBACK = 'https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/player/v1';
-const VIDEO_APIS = [
-    VIDEO_API,
-    VIDEO_API_FALLBACK,
-    'https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1',
-    'https://is.snssdk.com/novel/player/multi_video_model/player/v1',
-    'https://api5-normal-hl.fqnovel.com/novel/player/multi_video_model/player/v1',
-];
-const SHORTPLAY_API = 'https://api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/';
-const SHORTPLAY_APIS = [
-    SHORTPLAY_API,
-    'https://api5-normal-lq.fqnovel.com/novel/player/video_model/v1/',
-    'https://reading.snssdk.com/novel/player/video_model/v1/',
-];
-// video_tab GET 降级通道：主 POST player 接口间歇性空响应时，用同一设备身份重查
-// 当前分集（hongguoTV 0.16.10 / hongguo-open-player v1.12.4，2026-11-19 实测验证）。
+// video_tab GET 主取址通道：通过 v5 签名直接获取当前分集播放模型。
 const TAB_APIS = [
     'https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
     'https://api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
@@ -169,30 +151,9 @@ function helios(khronos) {
 }
 
 function branchOf(url, body, khronos) { const bodyMd5 = body ? crypto.createHash('md5').update(body).digest() : Buffer.alloc(16); const q = sm3(url.split('?')[1]); const iv = getIv(getIv(getIv(0x20230928, q), bodyMd5), le32(khronos)); const low = iv & 15; return low - (((low * 171) >> 9) * 3); }
-function playbackRequest(payload, identity, apiBase = VIDEO_API) {
-    // v04.10.03 mobile playback signing. The v3 medusa is rejected with an empty
-    // HTTP 200 by the current player endpoint; v5 binds the registered device
-    // identity into both the query and the medusa plaintext. Search/catalogue
-    // endpoints still use the legacy v3 signer elsewhere in this module.
-    const body = gzipSync(Buffer.from(payload));
-    const { device_id, iid, cdid } = identity || {};
-    const values = {
-        ...V5_PLAYBACK_QUERY,
-        iid: iid || '', cdid: cdid || '', device_id: device_id || '',
-    };
-    const { url, headers: signedHeaders } = signPlaybackV5(apiBase, values, body);
-    const headers = {
-        'User-Agent': V5_PLAYBACK_UA, Accept: 'application/json',
-        'Content-Encoding': 'gzip',
-        ...signedHeaders,
-    };
-    // The transport supplies cookies scoped to the destination from the active session.
-    return { url, body, headers };
-}
 
-// GET video_tab 降级：同一注册设备身份 + 同一 v5 签名器（body=null，签名器的
-// ticket 搜索对空 body 同样有效），query 版本覆写为 7.3.9.32（GET 通道校验该
-// 载体），并带 GetVideoModelRequest 的每集参数。
+// GET video_tab 通道：同一注册设备身份 + v5 签名器（body=null），query 版本覆写为
+// 7.3.9.32（GET 通道校验该载体），并带 GetVideoModelRequest 的单集参数。
 function tabRequest(vid, identity, apiBase = TAB_APIS[0]) {
     const { device_id, iid, cdid } = identity || {};
     const values = {
@@ -213,41 +174,6 @@ function tabRequest(vid, identity, apiBase = TAB_APIS[0]) {
             ...signedHeaders,
         },
     };
-}
-
-function shortplayRequest(vid, identity, apiBase = SHORTPLAY_API) {
-    const khronos = Math.floor(Date.now() / 1000);
-    const query = pythonUrlEncode({
-        iid: identity?.iid || '',
-        device_id: identity?.device_id || '',
-        aid: '1967',
-        app_name: 'novelapp',
-        version_code: '72132',
-        version_name: '7.2.1.32',
-        device_platform: 'android',
-        device_brand: 'Xiaomi',
-        os_version: '13',
-        cdid: identity?.cdid || '',
-    });
-    const url = `${apiBase}?${query}`;
-    const payload = JSON.stringify({
-        video_id: String(vid),
-        content_type: 1004,
-        biz_param: {
-            detail_page_version: 0, device_level: 3, disable_digg_stat: false, disable_video_relate_book: false,
-            from_video_id: '', need_all_video_definition: true, need_mp4_align: false, source: 4,
-            use_os_player: false, use_server_dns: false, video_platform: 3,
-        },
-    });
-    const body = Buffer.from(payload);
-    const signerHeaders = PlayerSigner.headers(query, body, khronos);
-    const headers = {
-        'User-Agent': 'com.dragon.read',
-        'Content-Type': 'application/json; charset=utf-8',
-        ...signerHeaders,
-    };
-    // Session cookies are added by requestJson after domain/path/expiry checks.
-    return { url, body, headers };
 }
 
 function parseSearchInteger(value) {
@@ -336,61 +262,6 @@ function signedMetadataRequest(apiPath, values = {}, payload = null) {
         'x-helios': helios(khronos), 'x-medusa': buildMedusa(url, body, khronos, targetDevice), 'x-tt-dt': '',
     };
     if (body) { headers['Content-Type'] = 'application/json; charset=utf-8'; headers['x-ss-stub'] = md5(body); }
-    return { url, headers, body };
-}
-
-// 账号接口签名（登录态 Cookie 由调用方自行携带，不走 requestJson 的匿名设备 Cookie 注入）。
-// 证据：jackotom/hongguo-player account-session.js signedAccountRequest（GET 72232）；
-// N3urda/hongguoTV CloudAccount.kt（带 body 写请求 73932/7.3.9.32，gzip 时加 Content-Encoding）。
-const ACCOUNT_API_ALLOWLIST = [
-    '/reading/user/info/v1/',
-    '/reading/bookapi/read_history/list/v1/',
-    '/reading/bookapi/read_progress/list/v1/',
-    '/reading/bookapi/multi-detail/v1/',
-    '/reading/bookapi/bookshelf/video/info/v1/',
-    '/reading/bookapi/bookshelf/video/update/v1/',
-    '/reading/ugc/action/mget/v1/',
-    '/reading/user/subscribe/list/v0/',
-    '/reading/bookapi/search/uncover_subscribe/v1/',
-    '/reading/bookapi/plan/v:version/',
-    '/reading/ugc/action/set/v1/',
-    '/reading/bookapi/read_progress/upload/v1/',
-];
-function signedAccountRequest(apiPath, values = {}, identity, { payload = null, gzip = false, host = 'api5-normal-sinfonlinea.fqnovel.com' } = {}) {
-    if (!ACCOUNT_API_ALLOWLIST.includes(apiPath)) throw Object.assign(new Error('不支持的账号接口'), { code: 'APP_INPUT' });
-    if (![identity?.device_id, identity?.iid].every(value => typeof value === 'string' && /^\d{1,30}$/.test(value) && /[1-9]/.test(value))
-        || typeof identity?.cdid !== 'string' || !/^[a-f0-9-]{36}$/i.test(identity.cdid)) {
-        throw Object.assign(new Error('账号请求设备身份无效'), { code: 'APP_INPUT' });
-    }
-    const write = payload !== null;
-    const versionCode = write ? '73932' : '72232';
-    const versionName = write ? '7.3.9.32' : '7.2.2.32';
-    const device = { ...DEVICE, version_code: versionCode, version_name: versionName, manifest_version_code: versionCode,
-        update_version_code: versionCode, pv_player: versionCode, iid: identity.iid, device_id: identity.device_id, cdid: identity.cdid };
-    // payload 允许传原始 JSON 文本：预约 item_id 为 19 位大整数，Number 序列化会丢精度。
-    const body = write ? (gzip ? gzipSync(Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload))) : Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload))) : null;
-    const khronos = Math.floor(Date.now() / 1000), ticketBase = Date.now();
-    let requestTicket = ticketBase, query = '', url = '';
-    for (let n = 0; n < 128; n += 1) {
-        requestTicket = ticketBase + n;
-        query = pythonUrlEncode({ ...values, ...device, ts: String(khronos), _rticket: String(requestTicket) });
-        url = `https://${host}${apiPath}?${query}`;
-        if (branchOf(url, body, khronos) === 0) break;
-        if (n === 127) throw new Error('无法生成账号请求签名');
-    }
-    const headers = {
-        'User-Agent': SEARCH_UA.replace('72232', versionCode), Accept: 'application/json; charset=utf-8,application/x-protobuf',
-        'x-ss-req-ticket': String(requestTicket), 'x-tt-request-tag': 't=0;n=0', 'sdk-version': '2',
-        'passport-sdk-version': '50561', 'x-xs-from-web': '0', 'x-khronos': String(khronos),
-        'x-ladon': be32(khronos).toString('base64'), 'x-argus': le32(khronos).toString('base64'),
-        'x-gorgon': xGorgon(query, body, khronos, Math.floor(Math.random() * 65536)), 'x-helios': helios(khronos),
-        'x-medusa': buildMedusa(url, body, khronos, device), 'x-tt-dt': '',
-    };
-    if (body) {
-        headers['Content-Type'] = 'application/json; charset=utf-8';
-        headers['x-ss-stub'] = md5(body);
-        if (gzip) headers['Content-Encoding'] = 'gzip';
-    }
     return { url, headers, body };
 }
 
@@ -501,8 +372,8 @@ async function requestJson(url, options, deadline, signal) {
             response_bytes: Buffer.byteLength(raw), outcome, business_code: Number.isFinite(businessCode) ? businessCode : null,
             logid, retry_after: String(response.headers?.['retry-after'] || '').slice(0, 64),
             content_type: String(response.headers?.['content-type'] || '').slice(0, 128),
-            ...(diagnostics && target.pathname.includes('/player/')
-                ? { has_requested_video: Boolean(parsed?.data?.[diagnostics.vid] || parsed?.data?.video_model) } : {}), ...state,
+            ...(diagnostics && (target.pathname.includes('/player/') || target.pathname.includes('/video_tab/'))
+                ? { has_requested_video: Boolean(parsed?.data?.video_model_data?.[diagnostics.vid] || parsed?.data?.[diagnostics.vid] || parsed?.data?.video_model) } : {}), ...state,
         });
         if ([301, 302, 303, 307, 308].includes(response.status)) {
             // Do not resend a signed body to a redirect destination.
@@ -535,7 +406,6 @@ async function requestJson(url, options, deadline, signal) {
 const entryCache = new Map();
 const preferredRouteByDevice = new Map();
 const inFlightEntryRequests = new Map();
-const SHORTPLAY_PREF_TTL_MS = 300000;
 const TAB_PREF_TTL_MS = 600000;
 const FRESH_DEVICE_SYNC_WINDOW_MS = 15000;
 const FRESH_DEVICE_RETRY_DELAY_MS = 1500;
@@ -572,6 +442,7 @@ function clearEntryCache(vid) {
         entryCache.clear();
         preferredRouteByDevice.clear();
         inFlightEntryRequests.clear();
+        playbackCooldownByDevKey.clear();
     }
 }
 
@@ -714,11 +585,7 @@ function getPreferredRoute(devKey) {
 function setPreferredRoute(devKey, kind, apiBase) {
     if (!devKey || !apiBase) return;
     preferredRouteByDevice.delete(devKey);
-    preferredRouteByDevice.set(devKey, kind === 'shortplay'
-        ? { kind, apiBase, expires: Date.now() + SHORTPLAY_PREF_TTL_MS }
-        : kind === 'tab'
-            ? { kind, apiBase, expires: Date.now() + TAB_PREF_TTL_MS }
-            : { kind, apiBase });
+    preferredRouteByDevice.set(devKey, { kind: 'tab', apiBase, expires: Date.now() + TAB_PREF_TTL_MS });
     while (preferredRouteByDevice.size > 32) {
         preferredRouteByDevice.delete(preferredRouteByDevice.keys().next().value);
     }
@@ -730,19 +597,7 @@ function buildPlaybackSteps(devKey) {
     if (pref?.kind === 'tab' && TAB_APIS.includes(pref.apiBase)) {
         return [{ kind: 'tab', apiBase: pref.apiBase }, ...tabSteps.filter(s => s.apiBase !== pref.apiBase)];
     }
-    if (pref?.kind === 'shortplay') {
-        const restShortplay = SHORTPLAY_APIS.filter(api => api !== pref.apiBase).map(apiBase => ({ kind: 'shortplay', apiBase }));
-        const multiSteps = VIDEO_APIS.map(apiBase => ({ kind: 'multi', apiBase }));
-        return [{ kind: 'shortplay', apiBase: pref.apiBase }, ...multiSteps, ...restShortplay, ...tabSteps];
-    }
-    const orderedMulti = pref?.kind === 'multi' && VIDEO_APIS.includes(pref.apiBase)
-        ? [pref.apiBase, ...VIDEO_APIS.filter(api => api !== pref.apiBase)]
-        : VIDEO_APIS;
-    return [
-        ...orderedMulti.map(apiBase => ({ kind: 'multi', apiBase })),
-        ...SHORTPLAY_APIS.map(apiBase => ({ kind: 'shortplay', apiBase })),
-        ...tabSteps,
-    ];
+    return tabSteps;
 }
 
 function cacheResponseEntries(response) {
@@ -759,77 +614,45 @@ function cacheResponseEntries(response) {
     }
 }
 
-async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, deadline, signal) {
+async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, signal) {
     const devKey = deviceKey(device);
     let lastError = null;
     let allEmpty = true;
     let attempted = 0;
-    let skipRemainingMulti = false;
-    let loggedMultiRetry = false;
-    let loggedShortplay = false;
 
     for (let i = 0; i < steps.length; i++) {
         const step = steps[i];
-        if (step.kind === 'multi' && skipRemainingMulti) continue;
         signal.throwIfAborted();
         if (deadline - Date.now() <= 0) break;
         attempted++;
 
         try {
-            if (step.kind === 'multi') {
-                const signed = playbackRequest(payload, device, step.apiBase);
-                const resp = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
-                if (Number(resp?.Code || resp?.code || 0) !== 0) {
-                    throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
-                }
-                cacheResponseEntries(resp);
-                const hasEntry = Boolean(resp?.data?.[vid] || entryCache.get(vid)?.entry);
-                if (hasEntry) setPreferredRoute(devKey, 'multi', step.apiBase);
-                return { response: resp, allEmpty: false };
+            const signed = tabRequest(vid, device, step.apiBase);
+            const resp = await execRequestJson(signed.url, { method: 'GET', headers: signed.headers }, deadline, signal);
+            if (Number(resp?.Code || resp?.code || 0) !== 0) {
+                allEmpty = false;
+                continue;
             }
-
-            if (step.kind === 'tab') {
-                const signed = tabRequest(vid, device, step.apiBase);
-                const resp = await execRequestJson(signed.url, { method: 'GET', headers: signed.headers }, deadline, signal);
-                if (Number(resp?.Code || resp?.code || 0) !== 0) continue;
-                // video_tab 返回 data.video_model_data[vid].video_model（可能为 JSON
-                // 字符串），归一化为 POST player 响应同构形状，下游解析零改动。
-                const rows = resp?.data?.video_model_data || resp?.data || {};
-                const row = rows[vid];
-                const rawModel = row?.video_model;
-                const model = typeof rawModel === 'string' ? jsonBody(rawModel) : rawModel;
-                if (!model || !Array.isArray(model.video_list) || model.video_list.length === 0) continue;
-                const normalized = { code: 0, data: { [vid]: { video_model: model } } };
-                cacheResponseEntries(normalized);
-                setPreferredRoute(devKey, 'tab', step.apiBase);
-                return { response: normalized, allEmpty: false };
+            // video_tab 返回 data.video_model_data[vid].video_model（可能为 JSON 字符串），
+            // 归一化为统一播放条目形状，供下游 parseEntryPlayInfo 直接解析。
+            const rows = resp?.data?.video_model_data || resp?.data || {};
+            const row = rows[vid];
+            const rawModel = row?.video_model;
+            const model = typeof rawModel === 'string' ? jsonBody(rawModel) : rawModel;
+            if (!model || !Array.isArray(model.video_list) || model.video_list.length === 0) {
+                allEmpty = false;
+                continue;
             }
-
-            const shortSigned = shortplayRequest(vid, device, step.apiBase);
-            const shortResp = await execRequestJson(shortSigned.url, { method: 'POST', headers: shortSigned.headers, data: shortSigned.body }, deadline, signal);
-            const entry = shortResp?.data?.[vid] || (shortResp?.data?.video_model ? shortResp.data : null);
-            if (entry) {
-                const resp = { code: 0, data: { [vid]: entry } };
-                cacheResponseEntries(resp);
-                setPreferredRoute(devKey, 'shortplay', step.apiBase);
-                return { response: resp, allEmpty: false };
-            }
-            allEmpty = false;
+            const normalized = { code: 0, data: { [vid]: { video_model: model } } };
+            cacheResponseEntries(normalized);
+            setPreferredRoute(devKey, 'tab', step.apiBase);
+            return { response: normalized, allEmpty: false };
         } catch (err) {
             signal.throwIfAborted();
             if (err.code === 'BUSINESS_REJECTED') throw err;
             lastError = err;
             if (err.code !== 'EMPTY_RESPONSE') {
                 allEmpty = false;
-                if (step.kind === 'multi') skipRemainingMulti = true;
-            }
-            const nextStep = steps.slice(i + 1).find(candidate => !(candidate.kind === 'multi' && skipRemainingMulti));
-            if (nextStep?.kind === 'multi' && err.code === 'EMPTY_RESPONSE' && !loggedMultiRetry) {
-                loggedMultiRetry = true;
-                logger.warn('AppSource', '播放接口返回空响应，尝试备用接口重试...');
-            } else if (nextStep?.kind === 'shortplay' && !loggedShortplay) {
-                loggedShortplay = true;
-                logger.warn('AppSource', '红果接口受阻，降级至番茄小说短剧备用通道...');
             }
         }
     }
@@ -857,7 +680,7 @@ function waitForInFlightEntry(job, signal) {
     });
 }
 
-async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
+async function resolveUpstreamEntry(vid, refresh, callerSignal) {
     if (refresh) {
         entryCache.delete(vid);
         inFlightEntryRequests.delete(vid);
@@ -872,11 +695,6 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
 
     const job = { controller, waiters: new Set(), promise: null };
     job.promise = (async () => {
-        const payload = JSON.stringify({
-            biz_param: { detail_page_version: 0, device_level: 1, disable_digg_stat: false, disable_video_relate_book: false, need_all_video_definition: true, need_mp4_align: false, use_os_player: false, use_server_dns: false, video_platform: 1024 },
-            mixed_video_id_map: { '1004': batch },
-            dr_scene: 'player',
-        });
         const playbackId = crypto.randomUUID();
         const execRequestJson = (url, requestOptions, ...args) => (module.exports.requestJson || requestJson)(url,
             { ...requestOptions, diagnostics: { playback_id: playbackId, vid } }, ...args);
@@ -888,22 +706,16 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
             throw Object.assign(new Error('上游风控冷却中，稍后自动恢复'), { code: 'RATE_LIMIT_COOLDOWN', status: 503 });
         }
         const steps = buildPlaybackSteps(devKey);
-        logger.info('AppSource', `开始上游取址: vid=${vid}, device_key=${devKey}, 设备年龄=${Math.round((Date.now() - (device?.created_at || Date.now())) / 1000)}s, 候选通道=${steps.length}, 批量=${batch.length}`, { playback_id: playbackId, vid });
-        let result = await runPlaybackSteps(steps, vid, payload, device, execRequestJson, deadline, internalSignal);
+        logger.info('AppSource', `开始上游取址: vid=${vid}, device_key=${devKey}, 设备年龄=${Math.round((Date.now() - (device?.created_at || Date.now())) / 1000)}s, 候选通道=${steps.length}`, { playback_id: playbackId, vid });
+        let result = await runPlaybackSteps(steps, vid, device, execRequestJson, deadline, internalSignal);
 
         if (!result.response && result.allEmpty && device?.created_at
             && (Date.now() - device.created_at < FRESH_DEVICE_SYNC_WINDOW_MS)
             && (deadline - Date.now() > FRESH_DEVICE_RETRY_DELAY_MS + 1000)) {
             logger.info('AppSource', `新设备刚完成注册可能仍在跨集群同步中，等待 ${FRESH_DEVICE_RETRY_DELAY_MS}ms 后重试播放通道...`);
             await sleepWithSignal(FRESH_DEVICE_RETRY_DELAY_MS, internalSignal);
-            const retrySteps = [
-                { kind: 'multi', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1' },
-                { kind: 'multi', apiBase: VIDEO_API },
-                { kind: 'shortplay', apiBase: SHORTPLAY_API },
-                { kind: 'shortplay', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/video_model/v1/' },
-                ...TAB_APIS.map(apiBase => ({ kind: 'tab', apiBase })),
-            ];
-            result = await runPlaybackSteps(retrySteps, vid, payload, device, execRequestJson, deadline, internalSignal);
+            const retrySteps = TAB_APIS.map(apiBase => ({ kind: 'tab', apiBase }));
+            result = await runPlaybackSteps(retrySteps, vid, device, execRequestJson, deadline, internalSignal);
         }
 
         if (result.response) {
@@ -988,82 +800,8 @@ async function fetchAppPlayUrlNative(vid, options = {}) {
         }
     }
 
-    const batch = [vid];
-    const extra = Array.isArray(options.nextVids) ? options.nextVids : options.nextVid ? [options.nextVid] : [];
-    for (const next of extra) {
-        const nVid = String(next || '');
-        if (/^\d{1,30}$/.test(nVid) && !batch.includes(nVid)) {
-            batch.push(nVid);
-            if (batch.length >= 4) break;
-        }
-    }
-
-    const currentEntry = await resolveUpstreamEntry(vid, batch, options.refresh === true, signal);
+    const currentEntry = await resolveUpstreamEntry(vid, options.refresh === true, signal);
     return await parseEntryPlayInfo(vid, currentEntry, requestedQuality, allowLowerQuality, deadline, signal, options.allowBytevc2 === true, allowHevc, allowHevcTranscode);
 }
 
-// 分集互动统计（点赞/评论数按集返回，与红果 App 右侧互动栏一致）
-const SOCIAL_API = 'https://reading.snssdk.com/novel/player/multi_video_detail/preload/v1';
-const SOCIAL_API_FALLBACK = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_detail/preload/v1';
-const SOCIAL_CACHE_TTL_MS = 3 * 60 * 1000;
-const socialCache = new Map();
-
-async function fetchSeriesEpisodeSocial(seriesId, callerSignal) {
-    const sid = String(seriesId || '').trim();
-    if (!/^\d{1,30}$/.test(sid)) throw new Error('剧集编号无效');
-    const cached = socialCache.get(sid);
-    if (cached && cached.expires > Date.now()) return cached.data;
-
-    const deadline = Date.now() + 12000;
-    const timeoutSignal = AbortSignal.timeout(12000);
-    const signal = callerSignal ? AbortSignal.any([timeoutSignal, callerSignal]) : timeoutSignal;
-    const payload = JSON.stringify({
-        biz_param: { detail_page_version: 0, device_level: 1, disable_digg_stat: false, disable_video_relate_book: false, need_all_video_definition: true, need_mp4_align: false, use_os_player: false, use_server_dns: false, video_platform: 1024 },
-        series_id: sid,
-        dr_scene: 'preload',
-    });
-    const playbackId = crypto.randomUUID();
-    const execRequestJson = (url, requestOptions, ...args) => requestJson(url,
-        { ...requestOptions, diagnostics: { playback_id: playbackId } }, ...args);
-    const device = await getPlaybackDevice(execRequestJson, signal);
-
-    let response = null;
-    let lastError = null;
-    for (const apiBase of [SOCIAL_API, SOCIAL_API_FALLBACK]) {
-        try {
-            const signed = playbackRequest(payload, device, apiBase);
-            response = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
-            if (response?.data?.[sid]?.video_data) break;
-        } catch (error) {
-            lastError = error;
-            response = null;
-        }
-    }
-    const videoData = response?.data?.[sid]?.video_data;
-    if (!videoData) throw lastError || Object.assign(new Error('分集互动接口未返回数据'), { code: 'MISSING_SOCIAL' });
-
-    const episodes = new Map();
-    for (const item of Array.isArray(videoData.video_list) ? videoData.video_list : []) {
-        const vid = str(item?.vid);
-        if (!vid) continue;
-        episodes.set(vid, {
-            like_count: Number(item.digged_count) || 0,
-            comment_count: Number(item.comment_count) || 0,
-            liked: Boolean(item.user_digg),
-        });
-    }
-    const data = {
-        series_like_count: Number(videoData.digg_cnt) || 0,
-        liked: Boolean(videoData.has_digg),
-        episodes,
-    };
-    socialCache.set(sid, { expires: Date.now() + SOCIAL_CACHE_TTL_MS, data });
-    return data;
-}
-
-function clearSeriesSocialCache(seriesId) {
-    const sid = String(seriesId || '').trim();
-    if (sid) socialCache.delete(sid);
-}
-
-module.exports = { fetchAppPlayUrl, fetchSeriesEpisodeSocial, clearSeriesSocialCache, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, signedAccountRequest, parseSearchInteger, requestJson, playbackRequest, shortplayRequest, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, tabRequest, TAB_APIS, SEARCH_API, SEARCH_UA };

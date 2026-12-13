@@ -7,9 +7,47 @@
 
 const path = require('node:path');
 const logger = require('../services/logger');
+const { isPublicMediaUrl } = require('./web-media-guard');
 
 const OKHTTP_UA = 'okhttp/4.12.0';
 const ANONYMOUS_LIMIT_COOLDOWN_MS = 60_000;
+
+let anonymousLimitedUntil = 0;
+let resettingDevice = null;
+
+function isSafeHttpsMediaUrl(value) {
+  if (!isPublicMediaUrl(value)) return false;
+  try {
+    return new URL(String(value)).protocol === 'https:';
+  } catch (_) {
+    return false;
+  }
+}
+
+function resetDeviceOnce(client) {
+  if (typeof client?.resetDevice !== 'function') return Promise.resolve();
+  if (!resettingDevice) {
+    resettingDevice = Promise.resolve()
+      .then(() => client.resetDevice())
+      .catch(() => {})
+      .finally(() => {
+        resettingDevice = null;
+      });
+  }
+  return resettingDevice;
+}
+
+function notePlaybackFailure(error) {
+  if (error?.code === 'ANONYMOUS_LIMITED') {
+    anonymousLimitedUntil = Date.now() + ANONYMOUS_LIMIT_COOLDOWN_MS;
+  }
+  return error;
+}
+
+function resetCooldownForTest() {
+  anonymousLimitedUntil = 0;
+  resettingDevice = null;
+}
 
 // openhongguo 是 ESM-only 包，用动态 import 加载并缓存；零运行时依赖，WASM 自包含。
 // 通过 createRequire 保证在非 ESM 的 CommonJS 环境中也能解析到包位置。
@@ -40,7 +78,7 @@ async function getClient() {
 // 重置匿名设备（上游设备被拒时调用，与 App 通道的 /api/device/reset 语义一致）。
 async function resetDevice() {
   const client = await getClient();
-  if (typeof client.resetDevice === 'function') await client.resetDevice();
+  await resetDeviceOnce(client);
 }
 
 const H264_CODECS = ['h264', 'avc', 'avc1'];
@@ -65,7 +103,7 @@ function streamPixels(stream) {
 function selectStreams(streams, requestedQuality, allowLowerQuality, allowHevc) {
   const target = requestedQuality === 'auto' ? 0 : Number.parseInt(requestedQuality, 10) || 0;
   const rows = (Array.isArray(streams) ? streams : [])
-    .filter(stream => stream && (stream.url || stream.backup_url))
+    .filter(stream => stream && !stream.dash && [stream.url, stream.backup_url].some(isSafeHttpsMediaUrl))
     .map(stream => {
       const codec = normalizeCodec(stream.codec);
       const pixels = streamPixels(stream);
@@ -120,18 +158,28 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
   const t0 = Date.now();
   logger.info('Openhongguo', `解析播放地址: vid=${id}, quality=${requestedQuality}, allowHevc=${allowHevc}`);
 
+  if (anonymousLimitedUntil > Date.now()) {
+    throw Object.assign(new Error('openhongguo 匿名通道冷却中，请稍后重试'), {
+      code: 'ANONYMOUS_LIMITED',
+    });
+  }
+
   let client = await getClient();
   let result;
   try {
     result = await client.resolvePlayback(id);
   } catch (error) {
-    // 设备被拒：重置一次匿名设备后重试（SDK 内部已做 deviceResets，这里兜底）。
+    // 设备被拒：并发去重重置匿名设备后重试（SDK 内部已做 deviceResets，这里兜底）。
     if (error?.code === 'DEVICE_REJECTED' && typeof client.resetDevice === 'function') {
       logger.warn('Openhongguo', `设备被拒，重置匿名设备后重试: vid=${id}`);
-      await client.resetDevice().catch(() => {});
-      result = await client.resolvePlayback(id);
+      await resetDeviceOnce(client);
+      try {
+        result = await client.resolvePlayback(id);
+      } catch (retryError) {
+        throw notePlaybackFailure(retryError);
+      }
     } else {
-      throw error;
+      throw notePlaybackFailure(error);
     }
   }
 
@@ -149,18 +197,16 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
   const variants = [];
   const seen = new Set();
   for (const row of rows) {
-    for (const url of [row.stream.url, row.stream.backup_url].filter(Boolean)) {
-      let parsed;
-      try { parsed = new URL(String(url)); } catch (_) { continue; }
-      if (parsed.protocol !== 'https:') continue;
-      const identity = `${parsed.href}:${contentKey || ''}`;
+    for (const url of [row.stream.url, row.stream.backup_url].filter(isSafeHttpsMediaUrl)) {
+      const normalizedUrl = new URL(String(url)).href;
+      const identity = `${normalizedUrl}:${contentKey || ''}`;
       if (seen.has(identity)) continue;
       seen.add(identity);
       const quality = allowLowerQuality
         ? (row.pixels ? `${row.pixels}p` : (row.stream.definition || ''))
         : (requestedQuality === 'auto' ? (row.stream.definition || `${row.pixels}p`) : requestedQuality);
       variants.push({
-        url: parsed.href,
+        url: normalizedUrl,
         contentKey,
         codec: row.codec,
         source: 'openhongguo',
@@ -182,10 +228,32 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
 }
 
 /**
- * 用 openhongguo 获取完整分集列表，返回与 App/官网通道一致的契约。
- * 作为官网网页 + App 备用接口均失败后的降级来源。
+ * 用 openhongguo 获取完整分集列表，返回与官网通道一致的契约。
+ * 作为官网网页数据源失败后的直接降级来源。
  * @param {string} seriesId 剧集编号
  */
+function extractSeriesTags(series) {
+  const tags = [];
+  const seen = new Set();
+  const pushTag = value => {
+    const clean = String(value || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    tags.push(clean);
+  };
+  if (typeof series?.category === 'string') {
+    for (const part of series.category.split(/[,，、]/)) pushTag(part);
+  }
+  if (Array.isArray(series?.rows)) {
+    for (const row of series.rows) {
+      if (row && [3, 9, 40].includes(Number(row.kind)) && typeof row.text === 'string') {
+        for (const part of row.text.split(/[,，、]/)) pushTag(part);
+      }
+    }
+  }
+  return tags;
+}
+
 async function fetchOpenhongguoEpisodeList(seriesId) {
   const sid = String(seriesId || '').trim();
   if (!/^\d{1,30}$/.test(sid)) throw Object.assign(new Error('剧集编号无效'), { status: 400 });
@@ -198,7 +266,7 @@ async function fetchOpenhongguoEpisodeList(seriesId) {
     details = await client.getSeriesBatch([sid]);
   } catch (error) {
     if (error?.code === 'DEVICE_REJECTED' && typeof client.resetDevice === 'function') {
-      await client.resetDevice().catch(() => {});
+      await resetDeviceOnce(client);
       details = await client.getSeriesBatch([sid]);
     } else {
       throw error;
@@ -230,8 +298,20 @@ async function fetchOpenhongguoEpisodeList(seriesId) {
     series_title: seriesTitle,
     cover: seriesCover || (episodes[0] && episodes[0].cover) || '',
     total: episodes.length,
+    intro: typeof series.description === 'string' ? series.description.trim() : '',
+    tags: extractSeriesTags(series),
+    episode_label: typeof series.right_text === 'string' ? series.right_text.trim() : '',
+    source: 'openhongguo',
     episodes,
   };
 }
 
-module.exports = { fetchOpenhongguoPlayUrl, fetchOpenhongguoEpisodeList, resetDevice, profilePath };
+module.exports = {
+  fetchOpenhongguoPlayUrl,
+  fetchOpenhongguoEpisodeList,
+  resetDevice,
+  profilePath,
+  selectStreams,
+  isSafeHttpsMediaUrl,
+  resetCooldownForTest,
+};
