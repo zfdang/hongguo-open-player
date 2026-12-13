@@ -1406,7 +1406,7 @@ test('late preference loading preserves changes made by the user', async () => {
   assert.equal(updates[0].playbackRate, '2.0');
 });
 
-test('prefetch is requested near the end using remaining playback time and includes next_vids', async () => {
+test('prefetch is requested near the end using remaining playback time for the immediate next episode', async () => {
   const calls = [];
   const state = client(async (url, options) => {
     calls.push([url, options]);
@@ -1430,7 +1430,7 @@ test('prefetch is requested near the end using remaining playback time and inclu
   assert.equal(calls.filter(([url]) => url.startsWith('/api/prefetch/222')).length, 0);
   state.videoEl.value.currentTime = 112;
   state.onTimeUpdate(); state.onTimeUpdate();
-  assert.equal(calls.filter(([url, options]) => url === '/api/prefetch/222?next_vids=333%2C444%2C555' && options.method === 'POST').length, 1);
+  assert.equal(calls.filter(([url, options]) => url === '/api/prefetch/222' && options.method === 'POST').length, 1);
 });
 
 test('danmaku settings close on outside pointer interactions but remain open inside', () => {
@@ -1451,7 +1451,7 @@ test('danmaku settings close on outside pointer interactions but remain open ins
   assert.equal(state.showDanmakuSettings.value, false);
 });
 
-test('currentStreamUrl includes next_vid and next_vids from upcoming episodes', async () => {
+test('currentStreamUrl includes only the immediate next episode', async () => {
   const state = client(async () => response({}));
   state.activeEpisodes.value = [
     { vid: '101', vid_index: 1 },
@@ -1460,10 +1460,10 @@ test('currentStreamUrl includes next_vid and next_vids from upcoming episodes', 
     { vid: '104', vid_index: 4 }
   ];
   state.activeEpisodeIndex.value = 1;
-  assert.equal(state.currentStreamUrl.value, '/api/stream/101?next_vid=102&next_vids=102%2C103%2C104');
+  assert.equal(state.currentStreamUrl.value, '/api/stream/101?next_vid=102');
 
   state.activeEpisodeIndex.value = 2;
-  assert.equal(state.currentStreamUrl.value, '/api/stream/102?next_vid=103&next_vids=103%2C104');
+  assert.equal(state.currentStreamUrl.value, '/api/stream/102?next_vid=103');
 
   state.activeEpisodeIndex.value = 3;
   assert.equal(state.currentStreamUrl.value, '/api/stream/103?next_vid=104');

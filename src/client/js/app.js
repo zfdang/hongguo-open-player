@@ -664,16 +664,12 @@ const app = createApp({
     const currentStreamUrl = computed(() => {
       const ep = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value);
       if (!ep || !ep.vid) return '';
-      // 计算后续分集便于服务端批量拉取与无感预加载
-      const nextEp1 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
-      const nextEp2 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 2);
-      const nextEp3 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 3);
-      const nextList = [nextEp1?.vid, nextEp2?.vid, nextEp3?.vid].filter(Boolean);
+      // 仅预热紧邻的下一集，video_tab 每次只解析一集。
+      const nextEp = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
       const params = [];
       if (window.Bytevc2Stream?.supported()) params.push('mse=1');
       if (!hevcSupported.value) params.push('hevc=0');
-      if (nextEp1?.vid) params.push(`next_vid=${encodeURIComponent(nextEp1.vid)}`);
-      if (nextList.length > 1) params.push(`next_vids=${encodeURIComponent(nextList.join(','))}`);
+      if (nextEp?.vid) params.push(`next_vid=${encodeURIComponent(nextEp.vid)}`);
       if (streamRefreshTick.value > 0) params.push(`refresh=${streamRefreshTick.value}`);
       return `/api/stream/${ep.vid}${params.length ? '?' + params.join('&') : ''}`;
     });
@@ -1806,14 +1802,7 @@ const app = createApp({
           const next = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 1);
           if (next?.vid) {
             lastNearEndPrefetch = Date.now();
-            const next2 = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 2);
-            const next3 = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 3);
-            const next4 = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 4);
-            const followVids = [next2?.vid, next3?.vid, next4?.vid].filter(Boolean);
-            const queryParams = [];
-            if (followVids.length) queryParams.push(`next_vids=${encodeURIComponent(followVids.join(','))}`);
-            if (!hevcSupported.value) queryParams.push('hevc=0');
-            const query = queryParams.length ? `?${queryParams.join('&')}` : '';
+            const query = hevcSupported.value ? '' : '?hevc=0';
             fetch(`/api/prefetch/${encodeURIComponent(next.vid)}${query}`, { method: 'POST' }).catch(() => {});
           }
         }

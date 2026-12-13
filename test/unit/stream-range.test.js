@@ -106,7 +106,7 @@ test('ByteVC2 without a usable duration falls back to buffered playback', async 
   const service = new StreamService();
   appSource.fetchAppPlayUrl = async () => ({ codec: 'bytevc2', duration: 0 });
   try {
-    assert.equal(await service.getStreamingPlan('123', 'auto', new AbortController().signal, 0, [], true), null);
+    assert.equal(await service.getStreamingPlan('123', 'auto', new AbortController().signal, 0, true), null);
   } finally {
     service.shutdown();
     appSource.fetchAppPlayUrl = original;
@@ -475,13 +475,13 @@ test('sortVariantsByCdnPriority preserves codec and resolution tier precedence w
   assert.equal(sorted[3], v4);
 });
 
-test('prefetch forwards nextVids to getStreamingPlan and handleStream passes followVids', async () => {
+test('prefetch respects codec preference and handleStream warms only the next episode', async () => {
   const service = new StreamService();
   const prefetchCalls = [];
   const planCalls = [];
 
-  service.getStreamingPlan = async (vid, quality, signal, minValidityMs, nextVids) => {
-    planCalls.push({ vid, quality, minValidityMs, nextVids });
+  service.getStreamingPlan = async (vid, quality, signal, minValidityMs, progressive, allowHevc) => {
+    planCalls.push({ vid, quality, minValidityMs, progressive, allowHevc });
     return {
       size: 10,
       bytes: 10,
@@ -496,13 +496,14 @@ test('prefetch forwards nextVids to getStreamingPlan and handleStream passes fol
       return { unref() {} };
     };
 
-    service.prefetch('102', 'auto', true, 45000, ['103', '104']);
+    service.prefetch('102', 'auto', true, 45000, false);
     assert.equal(planCalls.length, 1);
     assert.deepEqual(planCalls[0], {
       vid: '102',
       quality: 'auto',
       minValidityMs: 45000,
-      nextVids: ['103', '104']
+      progressive: false,
+      allowHevc: false
     });
 
     service.prefetch = (...args) => prefetchCalls.push(args);
@@ -512,11 +513,11 @@ test('prefetch forwards nextVids to getStreamingPlan and handleStream passes fol
     res.writeHead = (code, headers) => { res.status = code; res.headers = headers; };
     await service.handleStream({
       headers: { range: 'bytes=0-4' },
-      query: { next_vid: '102', next_vids: '102,103,104' }
+      query: { next_vid: '102' }
     }, res, '101');
 
     assert.equal(prefetchCalls.length, 1);
-    assert.deepEqual(prefetchCalls[0], ['102', 'auto', true, 0, ['103', '104']]);
+    assert.deepEqual(prefetchCalls[0], ['102', 'auto', true, 0, true]);
   } finally {
     global.setTimeout = originalSetTimeout;
   }
