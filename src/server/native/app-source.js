@@ -652,7 +652,7 @@ async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, s
     return { response: null, lastError, allEmpty };
 }
 
-function waitForInFlightEntry(job, signal) {
+function waitForInFlightEntry(vid, job, signal) {
     if (!signal) return job.promise;
     if (signal.aborted) return Promise.reject(signal.reason);
     const waiter = Symbol();
@@ -664,7 +664,10 @@ function waitForInFlightEntry(job, signal) {
         };
         const onAbort = () => {
             cleanup();
-            if (!job.waiters.size) job.controller.abort(signal.reason);
+            if (!job.waiters.size) {
+                if (inFlightEntryRequests.get(vid) === job) inFlightEntryRequests.delete(vid);
+                job.controller.abort(signal.reason);
+            }
             reject(signal.reason);
         };
         signal.addEventListener('abort', onAbort, { once: true });
@@ -677,7 +680,11 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal) {
         entryCache.delete(vid);
         inFlightEntryRequests.delete(vid);
     } else if (inFlightEntryRequests.has(vid)) {
-        return await waitForInFlightEntry(inFlightEntryRequests.get(vid), callerSignal);
+        const existing = inFlightEntryRequests.get(vid);
+        if (existing && !existing.controller.signal.aborted) {
+            return await waitForInFlightEntry(vid, existing, callerSignal);
+        }
+        inFlightEntryRequests.delete(vid);
     }
 
     const controller = new AbortController();
@@ -731,8 +738,9 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal) {
         if (inFlightEntryRequests.get(vid) === job) inFlightEntryRequests.delete(vid);
     });
 
+    job.promise.catch(() => {});
     inFlightEntryRequests.set(vid, job);
-    return await waitForInFlightEntry(job, callerSignal);
+    return await waitForInFlightEntry(vid, job, callerSignal);
 }
 
 async function fetchAppPlayUrl(vid, options = {}) {
@@ -741,8 +749,10 @@ async function fetchAppPlayUrl(vid, options = {}) {
     try {
         return await fetchAppPlayUrlNative(vid, options);
     } catch (error) {
-        // 仅在信号已取消时直接透传，避免无谓的降级请求
-        if (options.signal?.aborted) throw error;
+        // 取消（含内部竞态取消）直接透传，避免误触发 openhongguo 降级请求
+        if (options.signal?.aborted || error?.code === 'ERR_CANCELED' || (error?.name === 'AbortError' && error?.code === 20)) {
+            throw error;
+        }
         logger.warn('AppSource', `App 取址失败，降级 openhongguo 通道: vid=${vid}, code=${error?.code || 'UNKNOWN'}, msg=${error?.message || ''}`);
         try {
             const { fetchOpenhongguoPlayUrl } = require('./openhongguo-source');

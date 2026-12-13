@@ -478,3 +478,67 @@ test('fetchAppPlayUrl enters RATE_LIMIT_COOLDOWN cleanly when all video_tab host
     getPlaybackDevice.reset();
   }
 });
+
+test('fetchAppPlayUrl does not invoke openhongguo fallback on request cancellation and isolates subsequent callers', async () => {
+  const { getPlaybackDevice } = require('../../src/server/native/playback-device');
+  const openhongguoSource = require('../../src/server/native/openhongguo-source');
+  const originalOpenhongguoPlay = openhongguoSource.fetchOpenhongguoPlayUrl;
+  const originalRequest = appSource.requestJson;
+  appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+
+  let fallbackCalls = 0;
+  openhongguoSource.fetchOpenhongguoPlayUrl = async () => {
+    fallbackCalls++;
+    throw new Error('openhongguo fallback should not run on abort');
+  };
+
+  let requestSeq = 0;
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  appSource.requestJson = async (url) => {
+    if (url.includes('register')) {
+      return { code: 0, device_id_str: '999003', install_id_str: '888003' };
+    }
+    const seq = ++requestSeq;
+    if (seq === 1) {
+      await firstGate;
+      throw Object.assign(new Error('Request aborted'), { code: 'ERR_CANCELED' });
+    }
+    return { code: 0, data: { '40010': mockEntry('40010') } };
+  };
+
+  try {
+    const controller = new AbortController();
+    const p1 = appSource.fetchAppPlayUrl('40010', { signal: controller.signal });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // Caller 1 aborts; a back-to-back Caller 2 must get a fresh upstream request rather than Caller 1's abort
+    controller.abort(new DOMException('The operation was aborted', 'AbortError'));
+    const p2 = appSource.fetchAppPlayUrl('40010');
+    releaseFirst();
+
+    await assert.rejects(p1, err => err?.name === 'AbortError');
+    const play2 = await p2;
+    assert.equal(play2.url, 'https://qznovelvod.com/video_40010.mp4');
+    assert.equal(requestSeq, 2);
+    assert.equal(fallbackCalls, 0);
+
+    // Direct ERR_CANCELED without caller signal also must not invoke openhongguo fallback
+    requestSeq = 0;
+    appSource.clearEntryCache();
+    appSource.requestJson = async (url) => {
+      if (url.includes('register')) {
+        return { code: 0, device_id_str: '999003', install_id_str: '888003' };
+      }
+      throw Object.assign(new Error('Canceled internally'), { code: 'ERR_CANCELED' });
+    };
+    await assert.rejects(appSource.fetchAppPlayUrl('40011'), { code: 'ERR_CANCELED' });
+    assert.equal(fallbackCalls, 0);
+  } finally {
+    openhongguoSource.fetchOpenhongguoPlayUrl = originalOpenhongguoPlay;
+    appSource.requestJson = originalRequest;
+    appSource.clearEntryCache();
+    getPlaybackDevice.reset();
+  }
+});
