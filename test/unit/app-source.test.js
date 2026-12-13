@@ -531,9 +531,15 @@ test('fetchAppPlayUrl does not invoke openhongguo fallback on request cancellati
       if (url.includes('register')) {
         return { code: 0, device_id_str: '999003', install_id_str: '888003' };
       }
+      requestSeq++;
       throw Object.assign(new Error('Canceled internally'), { code: 'ERR_CANCELED' });
     };
     await assert.rejects(appSource.fetchAppPlayUrl('40011'), { code: 'ERR_CANCELED' });
+    assert.equal(requestSeq, 1);
+    const reason = new Error('already canceled');
+    await assert.rejects(appSource.fetchAppPlayUrl('40012', { signal: AbortSignal.abort(reason) }), err => err === reason);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requestSeq, 1);
     assert.equal(fallbackCalls, 0);
   } finally {
     openhongguoSource.fetchOpenhongguoPlayUrl = originalOpenhongguoPlay;

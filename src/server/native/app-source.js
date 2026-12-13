@@ -265,11 +265,6 @@ function signedMetadataRequest(apiPath, values = {}, payload = null) {
     return { url, headers, body };
 }
 
-function parseFallback(value) {
-    if (typeof value === 'string') { const parsed = jsonBody(value); return parsed?.fallback_api || value; }
-    if (Array.isArray(value)) return str(value[0]);
-    return str(value?.fallback_api);
-}
 function deriveContentKey(value) {
     const raw = Buffer.from(str(value).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
     if (raw.length < 3) throw new Error('spade_a too short');
@@ -351,6 +346,7 @@ async function requestJson(url, options, deadline, signal) {
                 validateStatus: () => true,
             });
         } catch (error) {
+            if (!signal?.aborted && isCancellation(error)) throw error;
             const isAborted = Boolean(signal?.aborted);
             const code = isAborted ? (signal.reason?.name === 'TimeoutError' ? 'ETIMEDOUT' : 'ERR_CANCELED') : ['ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
                 'ECONNRESET', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ERR_CANCELED'].includes(error.code) ? error.code : 'ERR_NETWORK';
@@ -446,21 +442,8 @@ function isHevcCodec(codec) {
     return HEVC_CODECS.includes(str(codec).toLowerCase());
 }
 
-async function parseEntryPlayInfo(vid, entry, requestedQuality, allowLowerQuality, deadline, signal, allowBytevc2 = false, allowHevc = true, allowHevcTranscode = false) {
-    const model = typeof entry?.video_model === 'string' ? jsonBody(entry.video_model) : entry?.video_model;
-    if (!model) throw Object.assign(new Error('App 接口未返回所选分集，已停止取址'), { code: entry?.video_model ? 'INVALID_RESPONSE' : 'MISSING_MODEL' });
-    const inline = Array.isArray(model.video_list) && model.video_list.length > 0;
-    let info = model;
-    if (!inline) {
-        const fallback = parseFallback(model.fallback_api);
-        if (!fallback) throw Object.assign(new Error('App 接口未返回本集片源地址'), { code: 'MISSING_MODEL' });
-        const outer = await requestJson(fallback, { headers: { 'User-Agent': VIDEO_UA } }, deadline, signal);
-        if ([outer, outer.video_info].some(value => Number(value?.Code || value?.code || 0) !== 0)) {
-            throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
-        }
-        info = outer?.video_info?.data;
-    }
-    if (!info) throw Object.assign(new Error('App 接口未返回本集片源模型'), { code: 'MISSING_MODEL' });
+function parseEntryPlayInfo(vid, entry, requestedQuality, allowLowerQuality, allowBytevc2 = false, allowHevc = true, allowHevcTranscode = false) {
+    const info = entry.video_model;
     const candidates = Object.values(info?.video_list || {}).filter(item => item && (item.main_url || item.backup_url || Array.isArray(item.backup_url_list))).map(item => {
         const codec = str(item.codec_type || item.video_meta?.codec_type).toLowerCase();
         let codecRank = 3;
@@ -517,7 +500,7 @@ async function parseEntryPlayInfo(vid, entry, requestedQuality, allowLowerQualit
     for (const selected of selectedRows) {
         try {
             const spade = selected.item.spade_a || selected.item.encrypt_info?.spade_a;
-            if (inline && !spade && selected.item.encrypt_info != null
+            if (!spade && selected.item.encrypt_info != null
                 && ![false, 0, '0', 'false'].includes(selected.item.encrypt_info?.encrypt)) {
                 throw Object.assign(new Error('本集片源缺少有效解密信息'), { code: 'INVALID_RESPONSE' });
             }
@@ -534,7 +517,7 @@ async function parseEntryPlayInfo(vid, entry, requestedQuality, allowLowerQualit
                     if (seen.has(identity)) continue;
                     seen.add(identity);
                     variants.push({ url, contentKey, codec: selected.codec === 'bytevc1' ? 'hevc' : selected.codec === 'bvc2' ? 'bytevc2' : selected.codec, source: 'app', vid,
-                        userAgent: inline ? PLAYBACK_UA : VIDEO_UA, quality: allowLowerQuality ? (selected.width && selected.height ? `${Math.min(selected.width, selected.height)}p` : '') : requestedQuality === 'auto' ? selected.quality : requestedQuality,
+                        userAgent: PLAYBACK_UA, quality: allowLowerQuality ? (selected.width && selected.height ? `${Math.min(selected.width, selected.height)}p` : '') : requestedQuality === 'auto' ? selected.quality : requestedQuality,
                         ...(requestedQuality === 'auto' ? {} : { width: selected.width, height: selected.height }) });
                 } catch (error) { lastError = error; }
             }
@@ -543,7 +526,7 @@ async function parseEntryPlayInfo(vid, entry, requestedQuality, allowLowerQualit
     if (variants.length) {
         const chosen = variants[0];
         let cdnHost = ''; try { cdnHost = new URL(chosen.url).hostname; } catch (_) {}
-        const duration = Number(model.video_duration || info.video_duration) || 0;
+        const duration = Number(info.video_duration) || 0;
         logger.info('AppSource', `取址成功: vid=${vid}, codec=${chosen.codec}, quality=${chosen.quality || '?'}, 变体数=${variants.length}, 时长=${duration}s, CDN=${cdnHost}`);
         return { ...chosen, variants, duration };
     }
@@ -596,7 +579,7 @@ function cacheResponseEntries(response) {
     if (response?.data && typeof response.data === 'object') {
         const now = Date.now();
         for (const [id, entry] of Object.entries(response.data)) {
-            if (entry && (entry.video_model || entry.fallback_api)) {
+            if (entry?.video_model) {
                 entryCache.set(id, { entry, expires: now + 180000 });
             }
         }
@@ -604,6 +587,10 @@ function cacheResponseEntries(response) {
             entryCache.delete(entryCache.keys().next().value);
         }
     }
+}
+
+function isCancellation(error) {
+    return error?.code === 'ERR_CANCELED' || error?.name === 'AbortError' || error?.code === 'ABORT_ERR';
 }
 
 async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, signal) {
@@ -621,6 +608,7 @@ async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, s
         try {
             const signed = tabRequest(vid, device, step.apiBase);
             const resp = await execRequestJson(signed.url, { method: 'GET', headers: signed.headers }, deadline, signal);
+            signal.throwIfAborted();
             if (Number(resp?.Code || resp?.code || 0) !== 0) {
                 allEmpty = false;
                 continue;
@@ -641,7 +629,7 @@ async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, s
             return { response: normalized, allEmpty: false };
         } catch (err) {
             signal.throwIfAborted();
-            if (err.code === 'BUSINESS_REJECTED') throw err;
+            if (isCancellation(err) || err.code === 'BUSINESS_REJECTED') throw err;
             lastError = err;
             if (err.code !== 'EMPTY_RESPONSE') {
                 allEmpty = false;
@@ -676,6 +664,7 @@ function waitForInFlightEntry(vid, job, signal) {
 }
 
 async function resolveUpstreamEntry(vid, refresh, callerSignal) {
+    callerSignal?.throwIfAborted();
     if (refresh) {
         entryCache.delete(vid);
         inFlightEntryRequests.delete(vid);
@@ -750,9 +739,8 @@ async function fetchAppPlayUrl(vid, options = {}) {
         return await fetchAppPlayUrlNative(vid, options);
     } catch (error) {
         // 取消（含内部竞态取消）直接透传，避免误触发 openhongguo 降级请求
-        if (options.signal?.aborted || error?.code === 'ERR_CANCELED' || (error?.name === 'AbortError' && error?.code === 20)) {
-            throw error;
-        }
+        options.signal?.throwIfAborted();
+        if (isCancellation(error)) throw error;
         logger.warn('AppSource', `App 取址失败，降级 openhongguo 通道: vid=${vid}, code=${error?.code || 'UNKNOWN'}, msg=${error?.message || ''}`);
         try {
             const { fetchOpenhongguoPlayUrl } = require('./openhongguo-source');
@@ -763,6 +751,8 @@ async function fetchAppPlayUrl(vid, options = {}) {
                 signal: options.signal,
             });
         } catch (fallbackError) {
+            options.signal?.throwIfAborted();
+            if (isCancellation(fallbackError)) throw fallbackError;
             // 降级也失败：保留原始 App 错误码，便于上游识别与诊断
             logger.error('AppSource', `openhongguo 降级失败: vid=${vid}, code=${fallbackError?.code || 'UNKNOWN'}, msg=${fallbackError?.message || ''}`);
             throw error;
@@ -771,11 +761,11 @@ async function fetchAppPlayUrl(vid, options = {}) {
 }
 
 async function fetchAppPlayUrlNative(vid, options = {}) {
+    options.signal?.throwIfAborted();
     const requestedQuality = normalizeDownloadQuality(options.quality);
     const allowLowerQuality = options.allowLowerQuality === true && requestedQuality !== 'auto';
     vid = String(vid || '');
     if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
-    const deadline = Date.now() + 12000;
     const timeoutSignal = AbortSignal.timeout(12000);
     const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
 
@@ -787,7 +777,7 @@ async function fetchAppPlayUrlNative(vid, options = {}) {
         if (cached?.expires > Date.now()) {
             try {
                 logger.info('AppSource', `命中分集缓存，直接解析: vid=${vid}`);
-                return await parseEntryPlayInfo(vid, cached.entry, requestedQuality, allowLowerQuality, deadline, signal, options.allowBytevc2 === true, allowHevc, allowHevcTranscode);
+                return parseEntryPlayInfo(vid, cached.entry, requestedQuality, allowLowerQuality, options.allowBytevc2 === true, allowHevc, allowHevcTranscode);
             } catch (error) {
                 if (error.code === 'UNSUPPORTED_BYTEVC2' || error.code === 'UNSUPPORTED_HEVC') throw error;
                 entryCache.delete(vid);
@@ -798,7 +788,8 @@ async function fetchAppPlayUrlNative(vid, options = {}) {
     }
 
     const currentEntry = await resolveUpstreamEntry(vid, options.refresh === true, signal);
-    return await parseEntryPlayInfo(vid, currentEntry, requestedQuality, allowLowerQuality, deadline, signal, options.allowBytevc2 === true, allowHevc, allowHevcTranscode);
+    signal.throwIfAborted();
+    return parseEntryPlayInfo(vid, currentEntry, requestedQuality, allowLowerQuality, options.allowBytevc2 === true, allowHevc, allowHevcTranscode);
 }
 
 module.exports = { fetchAppPlayUrl, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, tabRequest, TAB_APIS, SEARCH_API, SEARCH_UA };

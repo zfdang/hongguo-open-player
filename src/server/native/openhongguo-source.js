@@ -44,7 +44,8 @@ function notePlaybackFailure(error) {
   return error;
 }
 
-function resetCooldownForTest() {
+function resetStateForTest(client) {
+  clientPromise = client ? Promise.resolve(client) : null;
   anonymousLimitedUntil = 0;
   resettingDevice = null;
 }
@@ -144,12 +145,30 @@ function selectStreams(streams, requestedQuality, allowLowerQuality, allowHevc) 
   return rows;
 }
 
+// SDK 不支持 AbortSignal。取消时立即释放播放队列，保留共享任务并接收其迟到的结果。
+async function waitForSdk(signal, start) {
+  if (!signal) return start();
+  signal.throwIfAborted();
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([start(), aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * 用 openhongguo 解析单集播放地址，返回与 App 通道一致的 playInfo。
  * @param {string} vid 分集编号
  * @param {object} options { quality, allowLowerQuality, allowHevc, signal }
  */
 async function fetchOpenhongguoPlayUrl(vid, options = {}) {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const id = String(vid || '');
   if (!/^\d{1,30}$/.test(id)) throw new Error('分集编号无效');
   const requestedQuality = options.quality === 'auto' ? 'auto' : (options.quality || 'auto');
@@ -164,18 +183,20 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
     });
   }
 
-  let client = await getClient();
+  const client = await waitForSdk(signal, getClient);
   let result;
   try {
-    result = await client.resolvePlayback(id);
+    result = await waitForSdk(signal, () => client.resolvePlayback(id));
   } catch (error) {
+    signal?.throwIfAborted();
     // 设备被拒：并发去重重置匿名设备后重试（SDK 内部已做 deviceResets，这里兜底）。
     if (error?.code === 'DEVICE_REJECTED' && typeof client.resetDevice === 'function') {
       logger.warn('Openhongguo', `设备被拒，重置匿名设备后重试: vid=${id}`);
-      await resetDeviceOnce(client);
+      await waitForSdk(signal, () => resetDeviceOnce(client));
       try {
-        result = await client.resolvePlayback(id);
+        result = await waitForSdk(signal, () => client.resolvePlayback(id));
       } catch (retryError) {
+        signal?.throwIfAborted();
         throw notePlaybackFailure(retryError);
       }
     } else {
@@ -183,6 +204,7 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
     }
   }
 
+  signal?.throwIfAborted();
   const playback = result?.playback;
   if (!playback || !Array.isArray(playback.streams) || !playback.streams.length) {
     throw Object.assign(new Error('openhongguo 未返回可播放片源'), { code: 'MISSING_MODEL' });
@@ -313,5 +335,5 @@ module.exports = {
   profilePath,
   selectStreams,
   isSafeHttpsMediaUrl,
-  resetCooldownForTest,
+  resetStateForTest,
 };

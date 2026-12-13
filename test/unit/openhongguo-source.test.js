@@ -103,3 +103,104 @@ test('hongguo.fetchEpisodeList falls back directly to openhongguo when web HTML 
     require.cache[openhongguoPath].exports.fetchOpenhongguoEpisodeList = originalFallback;
   }
 });
+
+function useClient(t, client) {
+  openhongguoSource.resetStateForTest(client);
+  t.after(() => openhongguoSource.resetStateForTest());
+}
+
+function sdkError(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+function playable() {
+  return { playback: { streams: [{ codec: 'h264', width: 1080, height: 1920, url: 'https://qznovelvod.com/test.mp4' }] } };
+}
+
+const play = openhongguoSource.fetchOpenhongguoPlayUrl;
+
+for (const retry of [false, true]) {
+  test('anonymous cooldown expires after 60s ' + (retry ? 'on retry' : 'on first attempt'), async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    let calls = 0;
+    const limitAt = retry ? 2 : 1;
+    useClient(t, {
+      resetDevice: async () => {},
+      resolvePlayback: async () => {
+        calls++;
+        if (calls < limitAt) throw sdkError('DEVICE_REJECTED');
+        if (calls === limitAt) throw sdkError('ANONYMOUS_LIMITED');
+        return playable();
+      },
+    });
+    await assert.rejects(play('101'), { code: 'ANONYMOUS_LIMITED' });
+    now += 59999;
+    await assert.rejects(play('102'), { code: 'ANONYMOUS_LIMITED' });
+    assert.equal(calls, limitAt);
+    now++;
+    assert.equal((await play('102')).vid, '102');
+    assert.equal(calls, limitAt + 1);
+  });
+}
+
+test('concurrent device rejections share a reset and a failed reset can run again', async t => {
+  let resets = 0;
+  const seen = new Set();
+  useClient(t, {
+    resetDevice: async () => {
+      resets++;
+      if (resets === 1) throw new Error('reset failed');
+    },
+    resolvePlayback: async id => {
+      if (seen.has(id)) return playable();
+      seen.add(id);
+      throw sdkError('DEVICE_REJECTED');
+    },
+  });
+  await Promise.all([play('201'), play('202')]);
+  assert.equal(resets, 1);
+  await play('203');
+  assert.equal(resets, 2);
+});
+
+test('aborting during device reset skips the retry and preserves the reason', async t => {
+  const controller = new AbortController();
+  let calls = 0;
+  useClient(t, {
+    resetDevice: async () => controller.abort(new Error('switch episode')),
+    resolvePlayback: async () => { calls++; throw sdkError('DEVICE_REJECTED'); },
+  });
+  await assert.rejects(play('301', { signal: controller.signal }), err => err === controller.signal.reason);
+  assert.equal(calls, 1);
+});
+
+test('foreground playback preempts a pending SDK fallback before its late rejection', { timeout: 3000 }, async t => {
+  const app = require('../../src/server/native/app-source');
+  const service = require('../../src/server/services/streamService');
+  const queue = new service.constructor();
+  const load = queue.loadBuffer.bind(queue);
+  queue.loadBuffer = async (vid, ...args) => vid === '402' ? 'next' : load(vid, ...args);
+  t.mock.method(app, 'requestJson', async url => url.includes('register')
+    ? { code: 0, device_id_str: '999003', install_id_str: '888003' }
+    : { code: 1 });
+  let started, fail;
+  const pending = new Promise((_, reject) => { fail = reject; });
+  const ready = new Promise(resolve => { started = resolve; });
+  let resets = 0;
+  useClient(t, {
+    resolvePlayback: () => { started(); return pending; },
+    resetDevice: async () => { resets++; },
+  });
+  const prefetch = queue.getDecryptedBuffer('401', 'auto', { background: true });
+  await ready;
+  const rejected = assert.rejects(prefetch, /Prefetch superseded/);
+  try {
+    assert.equal(await queue.getDecryptedBuffer('402'), 'next');
+    await rejected;
+  } finally {
+    fail(sdkError('DEVICE_REJECTED'));
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(resets, 0);
+});
