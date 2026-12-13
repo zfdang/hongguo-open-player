@@ -414,7 +414,6 @@ const FRESH_DEVICE_RETRY_DELAY_MS = 1500;
 // RATE_LIMIT_COOLDOWN 长退避后自动恢复；换新设备（新身份）不继承冷却。
 const PLAYBACK_COOLDOWN_MS = 60000;
 const playbackCooldownByDevKey = new Map();
-let lastPoolRotateAt = 0;
 function inPlaybackCooldown(devKey) {
     return (playbackCooldownByDevKey.get(devKey) || 0) > Date.now();
 }
@@ -424,13 +423,6 @@ function markPlaybackCooldown(devKey) {
     while (playbackCooldownByDevKey.size > 32) {
         playbackCooldownByDevKey.delete(playbackCooldownByDevKey.keys().next().value);
     }
-}
-// 冷却标记时从设备池轮换到“有成功取流历史”的老设备（上游已信任过的身份，
-// 比注册全新设备可靠得多）；5 分钟内最多轮换一次，防止池内候选连环失败形成轮换风暴。
-function tryRotateToPooledDevice() {
-    if (Date.now() - lastPoolRotateAt < 5 * 60 * 1000) return null;
-    lastPoolRotateAt = Date.now();
-    return getPlaybackDevice.rotateToPooledDevice();
 }
 
 function clearEntryCache(vid) {
@@ -726,11 +718,6 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal) {
             // 而不触发“空响应自动换设备”——避免零信任的新设备绕过熔断继续风暴。
             markPlaybackCooldown(devKey);
             logger.warn('AppSource', `全通道空响应 → 触发风控熔断，冷却 ${PLAYBACK_COOLDOWN_MS / 1000}s: vid=${vid}, device_key=${devKey}`, { playback_id: playbackId, vid });
-            // 同步尝试设备池轮换：切到历史可用设备后，退避重试将以新身份（无冷却）
-            // 直连上游，若该设备已被放行则直接恢复播放。
-            const rotated = tryRotateToPooledDevice();
-            if (rotated) logger.info('AppSource', `已轮换至设备池历史可用设备 device_id=${rotated.device_id}，退避后将以新身份重试`);
-            else logger.info('AppSource', `设备池无可轮换的历史可用设备（或 5 分钟内已轮换过），维持当前身份等待冷却结束: device_key=${devKey}`, { playback_id: playbackId });
             throw Object.assign(new Error('上游风控冷却中，稍后自动恢复'), { code: 'RATE_LIMIT_COOLDOWN', status: 503 });
         }
 

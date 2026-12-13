@@ -438,3 +438,43 @@ test('fetchAppPlayUrl retries once after brief sync delay when a freshly registe
     getPlaybackDevice.reset();
   }
 });
+
+test('fetchAppPlayUrl enters RATE_LIMIT_COOLDOWN cleanly when all video_tab hosts return EMPTY_RESPONSE', async () => {
+  const { getPlaybackDevice } = require('../../src/server/native/playback-device');
+  const openhongguoSource = require('../../src/server/native/openhongguo-source');
+  const originalOpenhongguoPlay = openhongguoSource.fetchOpenhongguoPlayUrl;
+  const originalRequest = appSource.requestJson;
+  appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+
+  let playCalls = 0;
+  openhongguoSource.fetchOpenhongguoPlayUrl = async () => {
+    throw Object.assign(new Error('openhongguo fallback failed'), { code: 'ANONYMOUS_LIMITED' });
+  };
+  appSource.requestJson = async (url) => {
+    if (url.includes('register')) {
+      return { code: 0, device_id_str: '999002', install_id_str: '888002' };
+    }
+    playCalls++;
+    throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
+  };
+
+  try {
+    await assert.rejects(
+      appSource.fetchAppPlayUrl('40008'),
+      err => err.code === 'RATE_LIMIT_COOLDOWN' && err.status === 503
+    );
+    const callsAfterCooldown = playCalls;
+    // Subsequent call during cooldown should fail fast without making upstream requests
+    await assert.rejects(
+      appSource.fetchAppPlayUrl('40009'),
+      err => err.code === 'RATE_LIMIT_COOLDOWN' && err.status === 503
+    );
+    assert.equal(playCalls, callsAfterCooldown);
+  } finally {
+    openhongguoSource.fetchOpenhongguoPlayUrl = originalOpenhongguoPlay;
+    appSource.requestJson = originalRequest;
+    appSource.clearEntryCache();
+    getPlaybackDevice.reset();
+  }
+});
