@@ -66,26 +66,38 @@ async function runTests() {
     assert.strictEqual(searchRes.status, 200);
     const searchResults = searchRes.data?.results || [];
     assert(searchResults.length > 0, '搜索应返回结果');
-    const targetDrama = searchResults.find(item => item.episode_count >= 4) || searchResults[0];
     console.log(`  ✅ 搜索关键词 "${testKeyword}" 成功，返回 ${searchResults.length} 条记录:`);
-    console.log(`     测试剧目: 《${targetDrama.series_title}》 (series_id: ${targetDrama.series_id})\n`);
 
-    // 4. 验证全部分集列表获取
+    // 4. 首集可能免费，选择实际分集列表包含第 5 集或更后分集的剧目。
     console.log('▶ [4/8] 验证剧集全集拉取 (GET /api/series/:seriesId)...');
-    const seriesId = targetDrama.series_id || '7696091370296970265';
-    const seriesRes = await client.get(`${BASE_URL}/api/series/${seriesId}`);
-    assert.strictEqual(seriesRes.status, 200);
-    const seriesData = seriesRes.data;
-    assert.strictEqual(seriesData.series_id, seriesId);
-    assert(Array.isArray(seriesData.episodes) && seriesData.episodes.length > 0, '剧目应返回分集数组');
-    console.log(`  ✅ 《${seriesData.series_title}》分集列表加载成功，共 ${seriesData.episodes.length} 集全部就绪:`);
-    console.log(`     第 1 集 vid: ${seriesData.episodes[0].vid}`);
-    if (seriesData.episodes[3]) console.log(`     第 4 集 vid: ${seriesData.episodes[3].vid}`);
-    console.log(`     末尾集 vid: ${seriesData.episodes[seriesData.episodes.length - 1].vid}\n`);
+    const candidates = [...searchResults, ...catalogDramas].filter(item => item.series_id);
+    const rank = item => item.episode_count >= 10 ? 0 : item.episode_count >= 5 ? 1 : 2;
+    candidates.sort((a, b) => rank(a) - rank(b));
+    const ids = new Set(candidates.map(item => String(item.series_id)));
+    let seriesData;
+    let targetEpisodes;
+    for (const id of [...ids].slice(0, 5)) {
+      const seriesRes = await client.get(`${BASE_URL}/api/series/${id}`);
+      assert.strictEqual(seriesRes.status, 200);
+      const data = seriesRes.data;
+      assert.strictEqual(data.series_id, id);
+      assert(Array.isArray(data.episodes) && data.episodes.length > 0, '剧目应返回分集数组');
+      const later = data.episodes.filter(ep => ep.vid_index >= 5);
+      if (!later.length) continue;
+      seriesData = data;
+      targetEpisodes = [...new Set([
+        later.find(ep => ep.vid_index === 10),
+        later.find(ep => ep.vid_index === 5),
+        later.at(-1),
+      ].filter(Boolean))];
+      break;
+    }
+    assert(seriesData, '未找到第 5 集及以后的可测试分集，不能用首集代替');
+    const seriesId = seriesData.series_id;
+    console.log(`  ✅ 《${seriesData.series_title}》共 ${seriesData.episodes.length} 集，候选集数 ${targetEpisodes.map(ep => ep.vid_index).join('、')}`);
 
     // 5. 验证单集视频解析与 Spade-A 密钥派生
     console.log('▶ [5/8] 验证单集播放信息解析 (GET /api/play/:vid)...');
-    const targetEpisodes = [seriesData.episodes[3], seriesData.episodes[0]].filter(Boolean);
     let playRes;
     let selectedEp;
     let lastErr;
@@ -110,7 +122,8 @@ async function runTests() {
     if (!selectedEp || !playRes || playRes.status !== 200) {
       throw lastErr || new Error('单集解析重试耗尽失败');
     }
-    const episodeIndex = seriesData.episodes.indexOf(selectedEp) + 1;
+    const episodeIndex = selectedEp.vid_index;
+    assert(episodeIndex >= 5);
     assert.strictEqual(playRes.status, 200);
     const playData = playRes.data;
     assert(playData.url, '应解析出有效的媒体 URL');
