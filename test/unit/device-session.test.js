@@ -157,3 +157,28 @@ test('relative cookie lifetime is fixed at receipt and does not slide on reads o
   expired.cookies[0].expires = new Date(0).toISOString();
   assert.equal(createJar({ cookie_jar: expired }).getCookieStringSync(PLAYBACK_URL), '');
 });
+
+test('video_tab diagnostics require a nonempty model for the requested episode', async t => {
+  const diagnostics = [];
+  t.mock.method(logger, 'info', (scope, message, fields) => {
+    if (scope === 'AppRequest') diagnostics.push(fields.has_requested_video);
+  });
+  const model = { video_list: [{ codec_type: 'h264' }] };
+  const rows = [
+    { '456': { video_model: model }, '123': {} },
+    { '123': { video_model: 'invalid JSON' } },
+    { '123': { video_model: { video_list: [] } } },
+    { '123': { video_model: JSON.stringify(model) } },
+    { '123': { video_model: model } },
+  ];
+  const original = axios.defaults.adapter;
+  t.after(() => { axios.defaults.adapter = original; });
+  for (const video_model_data of rows) {
+    axios.defaults.adapter = async config => ({
+      status: 200, headers: {}, config,
+      data: JSON.stringify({ code: 0, data: { video_model_data } }),
+    });
+    await appSource.requestJson(appSource.TAB_APIS[0], { diagnostics: { vid: '123' } }, Date.now() + 1000);
+  }
+  assert.deepEqual(diagnostics, [false, false, false, true, true]);
+});

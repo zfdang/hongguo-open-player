@@ -313,6 +313,13 @@ function checkedUrl(value, domains) {
     return url.href;
 }
 
+function requestedVideoModel(response, vid) {
+    const rows = response?.data?.video_model_data || response?.data;
+    const raw = rows?.[vid]?.video_model;
+    const model = typeof raw === 'string' ? jsonBody(raw) : raw;
+    return Array.isArray(model?.video_list) && model.video_list.length ? model : null;
+}
+
 async function requestJson(url, options, deadline, signal) {
     const axios = require('axios');
     const requestId = crypto.randomUUID();
@@ -368,8 +375,8 @@ async function requestJson(url, options, deadline, signal) {
             response_bytes: Buffer.byteLength(raw), outcome, business_code: Number.isFinite(businessCode) ? businessCode : null,
             logid, retry_after: String(response.headers?.['retry-after'] || '').slice(0, 64),
             content_type: String(response.headers?.['content-type'] || '').slice(0, 128),
-            ...(diagnostics && (target.pathname.includes('/player/') || target.pathname.includes('/video_tab/'))
-                ? { has_requested_video: Boolean(parsed?.data?.video_model_data?.[diagnostics.vid] || parsed?.data?.[diagnostics.vid] || parsed?.data?.video_model) } : {}), ...state,
+            ...(diagnostics && target.pathname.includes('/video_tab/')
+                ? { has_requested_video: Boolean(requestedVideoModel(parsed, diagnostics.vid)) } : {}), ...state,
         });
         if ([301, 302, 303, 307, 308].includes(response.status)) {
             // Do not resend a signed body to a redirect destination.
@@ -615,11 +622,8 @@ async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, s
             }
             // video_tab 返回 data.video_model_data[vid].video_model（可能为 JSON 字符串），
             // 归一化为统一播放条目形状，供下游 parseEntryPlayInfo 直接解析。
-            const rows = resp?.data?.video_model_data || resp?.data || {};
-            const row = rows[vid];
-            const rawModel = row?.video_model;
-            const model = typeof rawModel === 'string' ? jsonBody(rawModel) : rawModel;
-            if (!model || !Array.isArray(model.video_list) || model.video_list.length === 0) {
+            const model = requestedVideoModel(resp, vid);
+            if (!model) {
                 allEmpty = false;
                 continue;
             }
