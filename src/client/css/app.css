@@ -1327,6 +1327,17 @@ html.platform-mac .app-header {
   min-height: 0;
 }
 
+.sidebar-episodes-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 24px 12px;
+}
+
 /* 侧栏系列全季面板 */
 .sidebar-seasons-panel {
   display: flex;

@@ -31,7 +31,7 @@ const V5_PLAYBACK_QUERY = {
     channel: 'vivo_8662_64', device_platform: 'android', device_type: 'PGT-AN10',
     os_version: '12', update_version_code: '74332',
 };
-const SEARCH_UA = 'com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)';
+const SEARCH_UA = 'com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)';
 const DEVICE = {
     ac: 'wifi', channel: 'update_64', aid: '8662', app_name: 'novelread',
     version_code: '71332', version_name: '7.1.3.32', device_platform: 'android', os: 'android',
@@ -188,12 +188,13 @@ function signedSearchRequest({ keyword, page = 1, cursor = null, identity } = {}
         || typeof identity?.cdid !== 'string' || !/^[a-f0-9-]{36}$/i.test(identity.cdid)) {
         throw Object.assign(new Error('App 搜索设备身份无效'), { code: 'APP_INPUT' });
     }
-    // Search uses the hongguoTV 7.2.2.32 profile and only hash branch 0.
-    const device = { ...DEVICE, version_code: '72232', version_name: '7.2.2.32', manifest_version_code: '72232',
-        update_version_code: '72232', pv_player: '72232', iid: identity.iid, device_id: identity.device_id, cdid: identity.cdid };
+    // Search uses the 7.3.9.32 drama tab (tab_type=29) and only hash branch 0.
+    const device = { ...DEVICE, version_code: '73932', version_name: '7.3.9.32', manifest_version_code: '73932',
+        update_version_code: '73932', pv_player: '73932', iid: identity.iid, device_id: identity.device_id, cdid: identity.cdid };
     const khronos = Math.floor(Date.now() / 1000), ticketBase = Date.now();
-    const base = { ...device, query: String(keyword || '').slice(0, 80), count: '20', tab_type: '11',
-        bookshelf_search_plan: '4', use_correct: 'true', user_is_login: '0' };
+    const base = { ...device, query: String(keyword || '').slice(0, 80), count: '20', tab_type: '29',
+        bookshelf_search_plan: '4', search_source: '1', tab_name: 'feed', bookstore_tab: '16',
+        use_correct: 'true', user_is_login: '0' };
     if (cursor?.search_id) base.search_id = cursor.search_id;
     if (cursor?.passback) base.passback = cursor.passback;
     const offset = parseSearchInteger(cursor?.next_offset) ?? (pg - 1) * 20;

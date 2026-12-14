@@ -79,8 +79,11 @@ function parseEpisodeListHtml(html, seriesId) {
   }
   if (!Array.isArray(detail.vid_list)) throw new Error('官网页面未找到分集数据（vid_list）');
   const vids = detail.vid_list.map(String);
+  if (vids.some(vid => /^v\d+_/i.test(vid))) {
+    throw Object.assign(new Error('官网分集使用加密编号'), { code: 'WEB_OPAQUE_VIDS', retryable: false });
+  }
   if (vids.some(vid => !/^\d{1,30}$/.test(vid)) || new Set(vids).size !== vids.length) {
-    throw new Error('官网分集数据异常');
+    throw Object.assign(new Error('官网分集数据异常'), { retryable: false });
   }
   if (!vids.length) throw new Error('官网分集列表为空');
 
@@ -153,6 +156,20 @@ function describeWebLoadError(error) {
   return message || '加载失败';
 }
 
+function isNonRetryableWebError(error) {
+  if (!error) return false;
+  if (error.retryable === false || error.code === 'WEB_OPAQUE_VIDS') return true;
+  const status = Number(error?.response?.status);
+  return Number.isInteger(status) && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+const WEB_OPAQUE_COOLDOWN_MS = 5 * 60 * 1000;
+let webOpaqueUntil = 0;
+
+function resetWebEpisodeCooldownForTest() {
+  webOpaqueUntil = 0;
+}
+
 async function fetchEpisodeListFromWeb(seriesId, deadline = 0) {
   // Some /player pages are served from a broken CDN edge (hang then abort), while the
   // detail route for the same series is healthy. Race both; parse whichever is valid.
@@ -167,24 +184,57 @@ async function fetchEpisodeListFromWeb(seriesId, deadline = 0) {
     ].map(run => run().then(html => parseEpisodeListHtml(html, id)));
     attempts.forEach(promise => promise.catch(() => {}));
     try { return await Promise.any(attempts); }
-    catch (aggregate) { throw aggregate.errors?.[0] || aggregate; }
+    catch (aggregate) {
+      const errors = aggregate.errors || [aggregate];
+      if (errors.length > 0 && errors.every(isNonRetryableWebError)) {
+        const opaque = errors.find(err => err?.code === 'WEB_OPAQUE_VIDS');
+        const picked = opaque || errors[0];
+        if (picked && picked.retryable !== false) picked.retryable = false;
+        throw picked;
+      }
+      throw errors[0] || aggregate;
+    }
     finally { controller.abort(); }
   };
   // A healthy page normally returns in well under a second. Do not leave the user
   // staring at a hung CDN edge for eight seconds; retry on fresh connections sooner.
   let firstValue = null;
   let firstError = null;
+  let firstNonRetryable = false;
+  let settleHedge = null;
+  const cancelHedgeWait = () => {
+    if (settleHedge) {
+      const fn = settleHedge;
+      settleHedge = null;
+      fn();
+    }
+  };
   const first = race(1500, true).then(value => {
-    firstValue = value; return value;
+    firstValue = value;
+    cancelHedgeWait();
+    return value;
   }, error => {
-    firstError = error; throw error;
+    firstError = error;
+    firstNonRetryable = isNonRetryableWebError(error);
+    if (firstNonRetryable) cancelHedgeWait();
+    throw error;
   });
   const hedge = (async () => {
     // Give the first attempt a short head start. A hung CDN edge usually reveals
     // itself within this window; a healthy page has already returned by then.
     const wait = deadline ? Math.min(600, Math.max(0, deadline - Date.now())) : 600;
-    await new Promise(resolve => setTimeout(resolve, wait));
+    await new Promise(resolve => {
+      const timer = setTimeout(() => {
+        settleHedge = null;
+        resolve();
+      }, wait);
+      settleHedge = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
     if (firstValue) return firstValue; // the first attempt won; do not add traffic
+    if (firstNonRetryable) throw firstError;
     if (deadline && Date.now() >= deadline) throw new Error('加载超时或连接中断');
     // Keep trusted DNS for speed, but also retry the ordinary resolver so a blocked
     // DoH endpoint cannot take the whole episode list down.
@@ -192,22 +242,47 @@ async function fetchEpisodeListFromWeb(seriesId, deadline = 0) {
   })();
   try { return await Promise.any([first, hedge]); }
   catch (aggregate) {
+    if (firstNonRetryable && firstError) {
+      if (firstError.code === 'WEB_OPAQUE_VIDS') throw firstError;
+      throw Object.assign(new Error(describeWebLoadError(firstError)), {
+        code: firstError.code,
+        retryable: false,
+      });
+    }
     const nested = (aggregate.errors || [aggregate]).flatMap(error => error?.errors || [error]);
+    const opaque = nested.find(error => error?.code === 'WEB_OPAQUE_VIDS');
+    if (opaque) throw opaque;
     const second = nested.find(error => error !== firstError) || nested[0] || aggregate;
     throw new Error(`${describeWebLoadError(firstError)}；重试失败：${describeWebLoadError(second)}`);
   }
 }
 
 async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
+  const { fetchOpenhongguoEpisodeList } = require('./openhongguo-source');
+  if (webOpaqueUntil > Date.now()) {
+    try {
+      return await fetchOpenhongguoEpisodeList(seriesId);
+    } catch (openError) {
+      logger.warn('HongguoNative', `openhongguo 冷却直通未命中，回试官网通道: seriesId=${seriesId}, 原因: ${openError.message}`);
+      try {
+        return await fetchEpisodeListFromWeb(seriesId, deadline);
+      } catch (webErr) {
+        throw new Error(`获取分集失败：openhongguo 通道（${openError.message}），官网数据源（${webErr.message}）`);
+      }
+    }
+  }
+
   let webError;
   try {
     return await fetchEpisodeListFromWeb(seriesId, deadline);
   } catch (error) {
     webError = error;
+    if (error?.code === 'WEB_OPAQUE_VIDS') {
+      webOpaqueUntil = Date.now() + WEB_OPAQUE_COOLDOWN_MS;
+    }
     logger.warn('HongguoNative', `官网网页分集获取未命中，降级至 openhongguo 通道: seriesId=${seriesId}, 原因: ${error.message}`);
   }
   try {
-    const { fetchOpenhongguoEpisodeList } = require('./openhongguo-source');
     return await fetchOpenhongguoEpisodeList(seriesId);
   } catch (fallbackError) {
     logger.error('HongguoNative', `openhongguo 分集降级失败: seriesId=${seriesId}, code=${fallbackError?.code || 'UNKNOWN'}, msg=${fallbackError?.message || ''}`);
@@ -714,6 +789,8 @@ function assertUnencryptedMp4(data) {
 module.exports = {
   fetchEpisodeList,
   fetchEpisodeListFromWeb,
+  parseEpisodeListHtml,
+  resetWebEpisodeCooldownForTest,
   deriveKey,
   decryptMp4Buffer,
   createMp4StreamingPlan,

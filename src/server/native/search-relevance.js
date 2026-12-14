@@ -3,7 +3,7 @@
 function textOf(value) {
   if (Array.isArray(value)) return value.map(textOf).join(' ');
   if (value && typeof value === 'object') {
-    return ['name', 'nickname', 'tag_name', 'title', 'text', 'sub_title']
+    return ['name', 'nickname', 'tag_name', 'title', 'text', 'sub_title', 'actor', 'alias_name', 'abstract', 'author', 'category']
       .map(key => textOf(value[key])).join(' ');
   }
   return typeof value === 'string' ? value.replace(/<[^>]*>/g, '')

@@ -100,6 +100,7 @@ function parseSearchResponse(payload, { keyword = '' } = {}) {
   }
   const results = [];
   let recognizedCount = 0;
+  let trailingUnmatched = 0;
   const seen = new Set();
   for (const item of payload.searchList) {
     const videoData = item?.video_data;
@@ -110,8 +111,12 @@ function parseSearchResponse(payload, { keyword = '' } = {}) {
     if (!/^\d{6,}$/.test(seriesId) || !title || seen.has(seriesId)) continue;
     seen.add(seriesId);
     recognizedCount++;
-    if (!matchesSearchKeyword(keyword, title, item?.name, video?.series_intro,
-      video?.tags, video?.category_list, video?.celebrities)) continue;
+    if (!matchesSearchKeyword(keyword, title, item?.name, video?.alias_name, video?.series_intro,
+      video?.tags, video?.category_list, video?.celebrities)) {
+      trailingUnmatched++;
+      continue;
+    }
+    trailingUnmatched = 0;
     results.push({
       series_id: seriesId,
       series_title: title,
@@ -132,12 +137,13 @@ function parseSearchResponse(payload, { keyword = '' } = {}) {
   if (!results.length) {
     return { results: [], total: 0, totalPages: 0, page: page >= 1 ? page : 1, hasMore: false };
   }
+  const reachedRecommendationTail = trailingUnmatched >= 8 && results.length * 4 <= recognizedCount;
   return {
     results,
     total: Number.isFinite(total) && total >= 0 ? total : results.length,
     totalPages: Number.isFinite(totalPages) && totalPages >= 0 ? totalPages : 0,
     page: Number.isFinite(page) && page >= 1 ? page : 1,
-    hasMore: payload.hasMore === true,
+    hasMore: !reachedRecommendationTail && payload.hasMore === true,
   };
 }
 

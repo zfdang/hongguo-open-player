@@ -204,3 +204,67 @@ test('foreground playback preempts a pending SDK fallback before its late reject
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(resets, 0);
 });
+
+test('hongguo.fetchEpisodeList immediately falls back and enters cooldown when web returns opaque v1_ vids', async t => {
+  const originalGet = axios.get;
+  const openhongguoPath = require.resolve('../../src/server/native/openhongguo-source');
+  const originalFallback = openhongguoSource.fetchOpenhongguoEpisodeList;
+  hongguo.resetWebEpisodeCooldownForTest();
+  t.after(() => {
+    axios.get = originalGet;
+    require.cache[openhongguoPath].exports.fetchOpenhongguoEpisodeList = originalFallback;
+    hongguo.resetWebEpisodeCooldownForTest();
+  });
+
+  let webCalls = 0;
+  let fallbackCalls = 0;
+  const opaqueRouterHtml = `<script>window._ROUTER_DATA = ${JSON.stringify({
+    loaderData: {
+      'player_(series_id)/page': {
+        isSuccess: true,
+        series_id: '7700000000000000888',
+        seriesDetail: {
+          series_id: '7700000000000000888',
+          series_name: '加密分集测试',
+          vid_list: ['v1_abc123', 'v1_def456']
+        }
+      }
+    }
+  })};</script>`;
+
+  axios.get = async () => {
+    webCalls++;
+    return { data: opaqueRouterHtml };
+  };
+  require.cache[openhongguoPath].exports.fetchOpenhongguoEpisodeList = async (seriesId) => {
+    fallbackCalls++;
+    return {
+      series_id: seriesId,
+      series_title: '加密分集测试',
+      cover: 'https://p3-novel.byteimg.com/cover.jpg',
+      total: 2,
+      intro: '',
+      tags: [],
+      episode_label: '全2集',
+      source: 'openhongguo',
+      episodes: [
+        { vid: '7700000000000000001', vid_index: 1, title: '第 1 集', series_id: seriesId, series_title: '加密分集测试', cover: '' },
+        { vid: '7700000000000000002', vid_index: 2, title: '第 2 集', series_id: seriesId, series_title: '加密分集测试', cover: '' }
+      ]
+    };
+  };
+
+  const t0 = Date.now();
+  const first = await hongguo.fetchEpisodeList('7700000000000000888', { force: true });
+  const elapsedFirst = Date.now() - t0;
+  assert.equal(first.source, 'openhongguo');
+  assert.equal(webCalls, 2); // Only first race (/player + /detail), no 600ms hedge retries
+  assert.equal(fallbackCalls, 1);
+  assert.ok(elapsedFirst < 400, `expected immediate fallback without 600ms hedge wait, got ${elapsedFirst}ms`);
+
+  // Second call hits cooldown and goes directly to openhongguo without hitting web
+  const second = await hongguo.fetchEpisodeList('7700000000000000889', { force: true });
+  assert.equal(second.source, 'openhongguo');
+  assert.equal(webCalls, 2);
+  assert.equal(fallbackCalls, 2);
+});

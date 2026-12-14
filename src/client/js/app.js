@@ -54,6 +54,8 @@ const app = createApp({
     const isFavorited = ref(false);
     const isPlaying = ref(false);
     const isBuffering = ref(false);
+    const loadingSeries = ref(false);
+    let lastRequestedDrama = null;
     const videoErrorMessage = ref('');
     const currentTime = ref(0);
     const duration = ref(0);
@@ -1429,6 +1431,10 @@ const app = createApp({
       saveProgressNow();
       if (videoEl.value && typeof videoEl.value.pause === 'function') videoEl.value.pause();
       resetPlayback();
+      loadingSeries.value = false;
+      isBuffering.value = false;
+      videoErrorMessage.value = '';
+      lastRequestedDrama = null;
       videoResolution.value = { width: 0, height: 0 };
       setControlsHidden(false);
       clearTimeout(controlsHideTimer);
@@ -1441,26 +1447,51 @@ const app = createApp({
 
     async function openTheater(drama) {
       const request = ++theaterRequest;
+      lastRequestedDrama = drama;
+      if (viewMode.value !== 'theater') {
+        catalogScrollTop = window.scrollY || 0;
+      }
+      saveProgressNow();
+      if (videoEl.value && typeof videoEl.value.pause === 'function') videoEl.value.pause();
+      resetPlayback();
+      videoResolution.value = { width: 0, height: 0 };
+      streamRefreshTick.value = 0;
       videoErrorMessage.value = '';
+      loadingSeries.value = true;
       isBuffering.value = true;
+      activeEpisodes.value = [];
+      activeEpisodeIndex.value = Number(drama?.watched_index) || 1;
+      isFavorited.value = false;
+      relatedSeasons.value = [];
+      seriesBaseTitle.value = '';
+      sidebarTab.value = 'episodes';
+      currentGroup.value = { start: 1, end: 30 };
+      activeSeries.value = {
+        series_id: String(drama?.series_id || ''),
+        series_title: drama?.series_title || '加载中...',
+        cover: drama?.cover || '',
+        total: Number(drama?.episode_count || drama?.total) || 0,
+        intro: drama?.description || drama?.intro || '',
+        tags: Array.isArray(drama?.tags) ? drama.tags : [],
+        social_info: drama?.social_info || null,
+        celebrities: []
+      };
+      viewMode.value = 'theater';
       reportClientLog('INFO', `打开短剧剧场: 《${drama.series_title || ''}》(seriesId=${drama.series_id})`);
       try {
         const detail = await fetch(`/api/series/${encodeURIComponent(drama.series_id)}`).then(r => r.json());
         if (request !== theaterRequest) return;
-        if (!detail || !detail.episodes || detail.episodes.length === 0) {
+        if (!detail || !Array.isArray(detail.episodes) || detail.episodes.length === 0) {
           throw new Error(detail?.error || '获取该短剧分集失败，请重试');
         }
 
-        saveProgressNow();
-        if (videoEl.value) videoEl.value.pause();
-        resetPlayback();
-        catalogScrollTop = window.scrollY || 0;
         if (!detail.intro && drama?.description) {
           detail.intro = drama.description;
         }
         if ((!detail.tags || detail.tags.length === 0) && Array.isArray(drama?.tags)) {
           detail.tags = drama.tags;
         }
+        loadingSeries.value = false;
         activeSeries.value = detail;
         fetchRelatedSeasons(detail);
         const watched = detail.saved_progress?.watched_indexes || [detail.saved_progress?.episode_index];
@@ -1485,13 +1516,13 @@ const app = createApp({
           resumeSec = 0;
         }
         activeEpisodeIndex.value = targetIndex;
+        resetStallWatchdog();
         loadDanmaku();
         // 定位所属分组
         const matchedGroup = groups.find(g => targetIndex >= g.start && targetIndex <= g.end);
         if (matchedGroup) currentGroup.value = matchedGroup;
 
         pendingResumeSec = resumeSec;
-        viewMode.value = 'theater';
 
         await nextTick();
         keepPlayerFocus();
@@ -1504,8 +1535,10 @@ const app = createApp({
       } catch (err) {
         if (request !== theaterRequest) return;
         console.error('打开剧场失败:', err);
-        notify('加载剧集失败: ' + err.message);
+        loadingSeries.value = false;
         isBuffering.value = false;
+        videoErrorMessage.value = '加载剧集失败：' + (err.message || '请稍后重试');
+        notify('加载剧集失败: ' + err.message);
       }
     }
 
@@ -1823,6 +1856,7 @@ const app = createApp({
     async function onVideoError(e) {
       isBuffering.value = false;
       if (e?.target && e.target !== videoEl.value) return;
+      if (loadingSeries.value) return;
       if (bytevc2Session && bytevc2Fallback) { bytevc2Fallback(); return; }
       const code = videoEl.value?.error?.code;
       const message = videoEl.value?.error?.message || '';
@@ -1936,7 +1970,7 @@ const app = createApp({
     }
 
     function checkPlaybackStall() {
-      if (viewMode.value !== 'theater' || !isPlaying.value || isScrubbing.value || videoErrorMessage.value) return;
+      if (viewMode.value !== 'theater' || !isPlaying.value || isScrubbing.value || videoErrorMessage.value || loadingSeries.value) return;
       const video = videoEl.value;
       if (!video || bytevc2Session || bytevc2FallbackActive) return;
 
@@ -2024,6 +2058,9 @@ const app = createApp({
     }
 
     function retryCurrentEpisode() {
+      if (activeEpisodes.value.length === 0 && lastRequestedDrama) {
+        return openTheater(lastRequestedDrama);
+      }
       resetStallWatchdog();
       reloadCurrentStream();
     }
@@ -2370,6 +2407,7 @@ const app = createApp({
       isFavorited,
       isPlaying,
       isBuffering,
+      loadingSeries,
       videoErrorMessage,
       currentTime,
       duration,
