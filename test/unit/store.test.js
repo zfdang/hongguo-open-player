@@ -132,3 +132,22 @@ test('history and favorites normalize stored HEIC covers on read without mutatin
   assert.equal(store.state.history['2'].cover, heic, '读取兜底不应改写内存中的原始记录');
   assert.equal(store.getSeriesProgress('2').cover, heic);
 });
+
+test('store quarantines fully corrupted data and backup, then keeps persisting', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'player-corrupt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dataFile = path.join(dir, 'user_data.json');
+  // 复现真实故障：主文件与备份都被写成全 0 字节。
+  fs.writeFileSync(dataFile, Buffer.alloc(569, 0));
+  fs.writeFileSync(`${dataFile}.bak`, Buffer.alloc(98, 0));
+
+  const store = new Store(dir);
+  assert.equal(store.getHistory().length, 0);
+  assert.equal(store.quarantinedFiles.length, 2, '两个坏文件都应被隔离保留');
+  assert.ok(store.quarantinedFiles.every(file => fs.existsSync(file)), '隔离文件应留在磁盘上供找回');
+
+  await store.updateProgress({ series_id: '321', position_sec: 5 });
+  assert.equal(store.getSeriesProgress('321').position_sec, 5);
+  assert.equal(new Store(dir).getSeriesProgress('321').position_sec, 5);
+  assert.equal(new Store(dir).quarantinedFiles.length, 0, '健康目录再次启动不应产生隔离');
+});

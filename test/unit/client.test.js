@@ -1940,3 +1940,19 @@ test('initial load stall retries before metadata arrives and resets budget on ep
   assert.equal(loads, 3);
   assert.equal(logs.filter(l => /首帧加载停滞，自动重试 1\/2/.test(l.message)).length, 2);
 });
+
+test('progress save failure surfaces the server error instead of a misleading directory hint', async () => {
+  const state = client(async url => {
+    if (url === '/api/progress') return { ok: false, status: 500, json: async () => ({ error: '本地数据文件损坏，已自动隔离，请重试' }) };
+    if (url === '/api/search-history') return response([]);
+    return response({ series_id: '1', episodes: [{ vid: '11', vid_index: 1 }] });
+  });
+  await state.openTheater({ series_id: '1', series_title: '测试剧' });
+  state.videoEl.value = { duration: 100, currentTime: 3, buffered: { length: 0 }, paused: false,
+    pause() {}, play() { return Promise.resolve(); } };
+  state.onLoadedMetadata();
+  state.onPause();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(state.toastText.value, /本地数据文件损坏/);
+  assert.doesNotMatch(state.toastText.value, /数据目录是否可写/);
+});

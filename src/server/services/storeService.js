@@ -16,6 +16,7 @@ class StoreService {
     };
     this.pending = Promise.resolve();
     this.lastLoadedMtime = 0;
+    this.quarantinedFiles = [];
     this.init();
   }
 
@@ -48,14 +49,29 @@ class StoreService {
         if (disk) {
           this.state = { history: disk.history, favorites: disk.favorites, searchHistory: disk.searchHistory, preferences: disk.preferences };
           this.lastLoadedMtime = disk.mtimeMs;
-          this.loadError = null;
         }
       }
     } catch {}
   }
 
+  // 损坏文件改名保留现场（例如全 0 字节的坏 JSON），既避免每次启动反复解析失败，也给用户留下找回数据的机会。
+  quarantineFile(file) {
+    if (!file || !fs.existsSync(file)) return null;
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const target = `${file}.corrupt-${stamp}`;
+      fs.renameSync(file, target);
+      this.quarantinedFiles.push(target);
+      return target;
+    } catch (_) {
+      // 隔离失败（例如文件被占用）不应阻塞启动：save() 的原子 rename 会覆盖坏文件。
+      return null;
+    }
+  }
+
   init() {
     fs.mkdirSync(this.dataDir, { recursive: true });
+    const corruptFiles = [];
     for (const file of [this.dataFile, `${this.dataFile}.bak`]) {
       if (!fs.existsSync(file)) continue;
       try {
@@ -66,12 +82,17 @@ class StoreService {
         this.state.searchHistory = Array.isArray(parsed.searchHistory) ? parsed.searchHistory.filter(x => typeof x === 'string').slice(0, 10) : [];
         this.state.preferences = this.validPreferences(parsed.preferences);
         this.lastLoadedMtime = stats.mtimeMs;
-        this.loadError = null;
+        // 已经从这份文件恢复；把之前遇到的坏文件隔离掉，避免下次启动再次报错。
+        for (const bad of corruptFiles) this.quarantineFile(bad);
         return;
-      } catch (error) {
-        this.loadError = error;
+      } catch (_) {
+        corruptFiles.push(file);
       }
     }
+    // 主数据与备份都不可用：隔离坏文件后以空状态继续运行。
+    // 旧实现会保留 loadError 并让 save() 永久抛错，导致进度/收藏/搜索历史/设置全部无法保存。
+    for (const bad of corruptFiles) this.quarantineFile(bad);
+    this.lastLoadedMtime = 0;
   }
 
   async rename(source, destination) {
@@ -85,7 +106,6 @@ class StoreService {
   }
 
   async save(nextState) {
-    if (this.loadError) throw new Error('用户数据损坏且无可用备份，请备份数据文件后修复');
     await fs.promises.mkdir(this.dataDir, { recursive: true });
     const tempFile = `${this.dataFile}.${randomUUID()}.tmp`;
     const backupTemp = `${tempFile}.bak`;

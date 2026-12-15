@@ -2080,7 +2080,16 @@ const app = createApp({
           duration_sec: duration.value,
           watched_indexes: [...(watchedMap.value.get(activeSeries.value.series_id) || [])]
         })
-      }).then(response => { if (!response.ok) throw new Error('保存失败'); }).catch(() => notify('观看进度保存失败，请检查数据目录是否可写'));
+      }).then(async response => {
+        if (!response.ok) {
+          let detail = '';
+          try {
+            const payload = await response.json();
+            if (payload && typeof payload.error === 'string' && payload.error) detail = payload.error;
+          } catch (_) {}
+          throw new Error(detail || `请求失败 (${response.status})`);
+        }
+      }).catch(err => notify(`观看进度保存失败：${err?.message || '网络异常，请稍后重试'}`));
     }
 
     function onImageError(e) {
