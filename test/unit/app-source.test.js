@@ -1,7 +1,5 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { gunzipSync } = require('node:zlib');
-const { createHash } = require('node:crypto');
 const appSource = require('../../src/server/native/app-source');
 
 function mockEntry(vid) {
@@ -84,7 +82,7 @@ test('reports ByteVC2 only when no compatible source is available', async () => 
 });
 
 
-test('fetchAppPlayUrl batches nextVids and caches returned models in entryCache', async () => {
+test('fetchAppPlayUrl uses GET video_tab v5 signing and caches returned models in entryCache', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const requests = [];
@@ -93,42 +91,44 @@ test('fetchAppPlayUrl batches nextVids and caches returned models in entryCache'
     if (url.includes('register')) {
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
-    assert.equal(options.headers['Content-Encoding'], 'gzip');
-    // v04.10.03 mobile playback signing: only khronos/helios/medusa are sent.
+    assert.equal(options.method, 'GET');
+    // v04.10.03 mobile playback signing: only khronos/helios/medusa are sent for GET video_tab.
     assert.ok(options.headers['x-khronos']);
     assert.ok(options.headers['x-helios']);
     assert.ok(options.headers['x-medusa']);
-    assert.equal(options.headers['x-ss-stub'], createHash('md5').update(options.data).digest('hex').toUpperCase());
-    assert.equal(new URL(url).searchParams.get('aid'), '8662');
-    assert.equal(new URL(url).searchParams.get('version_name'), '7.4.3.32');
-    assert.equal(new URL(url).searchParams.get('device_type'), 'PGT-AN10');
-    assert.equal(new URL(url).searchParams.has('ts'), false);
+    assert.equal(options.headers['x-ss-stub'], undefined);
+    const parsed = new URL(url);
+    assert.equal(parsed.pathname, '/reading/bookapi/video_tab/multi_video_model/v1/');
+    assert.equal(parsed.searchParams.get('aid'), '8662');
+    assert.equal(parsed.searchParams.get('version_name'), '7.3.9.32');
+    assert.equal(parsed.searchParams.get('device_type'), 'PGT-AN10');
+    assert.equal(parsed.searchParams.get('video_id'), '10001');
+    assert.equal(parsed.searchParams.has('ts'), false);
     assert.ok(options.headers['User-Agent'].includes('PGT-AN10'));
-    requests.push({ url, body: JSON.parse(gunzipSync(options.data)) });
+    requests.push({ url });
     return {
       code: 0,
       data: {
-        '10001': mockEntry('10001'),
-        '10002': mockEntry('10002'),
-        '10003': mockEntry('10003'),
+        video_model_data: {
+          '10001': mockEntry('10001'),
+        }
       }
     };
   };
 
   try {
-    const play1 = await appSource.fetchAppPlayUrl('10001', { nextVids: ['10002', '10003', '10004', '10005'] });
+    const play1 = await appSource.fetchAppPlayUrl('10001');
     assert.equal(play1.url, 'https://qznovelvod.com/video_10001.mp4');
     assert.equal(requests.length, 1);
-    assert.deepEqual(requests[0].body.mixed_video_id_map['1004'], ['10001', '10002', '10003', '10004']);
 
-    // Calling for 10002 should hit entryCache directly without network request
-    const play2 = await appSource.fetchAppPlayUrl('10002');
-    assert.equal(play2.url, 'https://qznovelvod.com/video_10002.mp4');
+    // Calling again for 10001 should hit entryCache directly without network request
+    const play2 = await appSource.fetchAppPlayUrl('10001');
+    assert.equal(play2.url, 'https://qznovelvod.com/video_10001.mp4');
     assert.equal(requests.length, 1, 'Should hit entryCache, no new network request');
 
-    // Calling clearEntryCache for 10002 should evict it
-    appSource.clearEntryCache('10002');
-    await appSource.fetchAppPlayUrl('10002');
+    // Calling clearEntryCache for 10001 should evict it
+    appSource.clearEntryCache('10001');
+    await appSource.fetchAppPlayUrl('10001');
     assert.equal(requests.length, 2, 'Should make request after cache eviction');
 
     // Calling with refresh=true should bypass cache
@@ -173,7 +173,7 @@ test('fetchAppPlayUrl retries on EMPTY_RESPONSE from upstream API', async () => 
 });
 
 
-test('fetchAppPlayUrl falls back across multi_video_model clusters before falling back to shortplay channel with same device', async () => {
+test('fetchAppPlayUrl falls back across video_tab cluster hosts with the same device', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const urls = [];
@@ -183,11 +183,9 @@ test('fetchAppPlayUrl falls back across multi_video_model clusters before fallin
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     urls.push(url);
-    if (urls.length <= 5) {
-      // All multi_video_model clusters fail with EMPTY_RESPONSE for device 999
+    if (urls.length <= 2) {
       throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
     }
-    // Succeeded on shortplay fallback with the same registered device
     return {
       code: 0,
       data: {
@@ -199,14 +197,11 @@ test('fetchAppPlayUrl falls back across multi_video_model clusters before fallin
   try {
     const play = await appSource.fetchAppPlayUrl('20002');
     assert.equal(play.url, 'https://qznovelvod.com/video_20002.mp4');
-    assert.equal(urls.length, 6);
-    assert.ok(urls[0].includes('reading.snssdk.com'));
-    assert.ok(urls[1].includes('api5-normal-sinfonlinea.fqnovel.com'));
-    assert.ok(urls[2].includes('api5-normal-lq.fqnovel.com'));
-    assert.ok(urls[3].includes('is.snssdk.com'));
-    assert.ok(urls[4].includes('api5-normal-hl.fqnovel.com'));
-    assert.ok(urls[5].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[5].includes('device_id=999'), 'Fallback request should use the same active device');
+    assert.equal(urls.length, 3);
+    assert.ok(urls[0].includes('api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/'));
+    assert.ok(urls[1].includes('api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/'));
+    assert.ok(urls[2].includes('api5-normal-lf.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/'));
+    assert.ok(urls[2].includes('device_id=999'), 'Fallback request should use the same active device');
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -337,7 +332,7 @@ test('fetchAppPlayUrl falls back from HEVC to H.264, ByteVC2, or HEVC transcode 
 
 
 
-test('fetchAppPlayUrl remembers working cluster per device and falls back across shortplay hosts', async () => {
+test('fetchAppPlayUrl remembers working video_tab cluster per device', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const urls = [];
@@ -348,7 +343,7 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     urls.push(url);
-    if (url.includes('api5-normal-lq.fqnovel.com/novel/player/multi_video_model/')) {
+    if (url.includes('api5-normal-lf.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/')) {
       return { code: 0, data: { [currentVid]: mockEntry(currentVid) } };
     }
     throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
@@ -358,7 +353,7 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
     const first = await appSource.fetchAppPlayUrl('40003');
     assert.equal(first.url, 'https://qznovelvod.com/video_40003.mp4');
     assert.equal(urls.length, 3);
-    assert.ok(urls[2].includes('api5-normal-lq.fqnovel.com'));
+    assert.ok(urls[2].includes('api5-normal-lf.fqnovel.com'));
 
     // Next episode for same device should prioritize the sticky working cluster first
     urls.length = 0;
@@ -366,35 +361,7 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
     const second = await appSource.fetchAppPlayUrl('40004');
     assert.equal(second.url, 'https://qznovelvod.com/video_40004.mp4');
     assert.equal(urls.length, 1);
-    assert.ok(urls[0].includes('api5-normal-lq.fqnovel.com'));
-  } finally {
-    appSource.requestJson = originalRequest;
-    appSource.clearEntryCache();
-  }
-});
-
-test('fetchAppPlayUrl retries across alternative shortplay cluster hosts when primary shortplay host returns EMPTY_RESPONSE', async () => {
-  const originalRequest = appSource.requestJson;
-  appSource.clearEntryCache();
-  const urls = [];
-
-  appSource.requestJson = async (url) => {
-    if (url.includes('register')) {
-      return { code: 0, device_id_str: '999', install_id_str: '888' };
-    }
-    urls.push(url);
-    if (url.includes('api5-normal-lq.fqnovel.com/novel/player/video_model/v1/')) {
-      return { code: 0, data: { '40005': mockEntry('40005') } };
-    }
-    throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
-  };
-
-  try {
-    const play = await appSource.fetchAppPlayUrl('40005');
-    assert.equal(play.url, 'https://qznovelvod.com/video_40005.mp4');
-    assert.equal(urls.length, 7);
-    assert.ok(urls[5].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[6].includes('api5-normal-lq.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[0].includes('api5-normal-lf.fqnovel.com'));
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -451,18 +418,131 @@ test('fetchAppPlayUrl retries once after brief sync delay when a freshly registe
       return { code: 0, device_id_str: '999001', install_id_str: '888001' };
     }
     playCalls++;
-    // First 8 calls cover 5 multi_video_model + 3 shortplay; succeed on the 9th call (post-sync retry)
-    if (playCalls <= 8) {
+    // First 3 calls cover the 3 video_tab hosts; succeed on the 4th call (post-sync retry)
+    if (playCalls <= 3) {
       throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
     }
-    return { code: 0, data: { '40007': mockEntry('40007') } };
+    return {
+      code: 0,
+      data: { '40007': mockEntry('40007') }
+    };
   };
 
   try {
     const play = await appSource.fetchAppPlayUrl('40007');
     assert.equal(play.url, 'https://qznovelvod.com/video_40007.mp4');
-    assert.equal(playCalls, 9);
+    assert.equal(playCalls, 4);
   } finally {
+    appSource.requestJson = originalRequest;
+    appSource.clearEntryCache();
+    getPlaybackDevice.reset();
+  }
+});
+
+test('fetchAppPlayUrl enters RATE_LIMIT_COOLDOWN cleanly when all video_tab hosts return EMPTY_RESPONSE', async () => {
+  const { getPlaybackDevice } = require('../../src/server/native/playback-device');
+  const openhongguoSource = require('../../src/server/native/openhongguo-source');
+  const originalOpenhongguoPlay = openhongguoSource.fetchOpenhongguoPlayUrl;
+  const originalRequest = appSource.requestJson;
+  appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+
+  let playCalls = 0;
+  openhongguoSource.fetchOpenhongguoPlayUrl = async () => {
+    throw Object.assign(new Error('openhongguo fallback failed'), { code: 'ANONYMOUS_LIMITED' });
+  };
+  appSource.requestJson = async (url) => {
+    if (url.includes('register')) {
+      return { code: 0, device_id_str: '999002', install_id_str: '888002' };
+    }
+    playCalls++;
+    throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
+  };
+
+  try {
+    await assert.rejects(
+      appSource.fetchAppPlayUrl('40008'),
+      err => err.code === 'RATE_LIMIT_COOLDOWN' && err.status === 503
+    );
+    const callsAfterCooldown = playCalls;
+    // Subsequent call during cooldown should fail fast without making upstream requests
+    await assert.rejects(
+      appSource.fetchAppPlayUrl('40009'),
+      err => err.code === 'RATE_LIMIT_COOLDOWN' && err.status === 503
+    );
+    assert.equal(playCalls, callsAfterCooldown);
+  } finally {
+    openhongguoSource.fetchOpenhongguoPlayUrl = originalOpenhongguoPlay;
+    appSource.requestJson = originalRequest;
+    appSource.clearEntryCache();
+    getPlaybackDevice.reset();
+  }
+});
+
+test('fetchAppPlayUrl does not invoke openhongguo fallback on request cancellation and isolates subsequent callers', async () => {
+  const { getPlaybackDevice } = require('../../src/server/native/playback-device');
+  const openhongguoSource = require('../../src/server/native/openhongguo-source');
+  const originalOpenhongguoPlay = openhongguoSource.fetchOpenhongguoPlayUrl;
+  const originalRequest = appSource.requestJson;
+  appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+
+  let fallbackCalls = 0;
+  openhongguoSource.fetchOpenhongguoPlayUrl = async () => {
+    fallbackCalls++;
+    throw new Error('openhongguo fallback should not run on abort');
+  };
+
+  let requestSeq = 0;
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  appSource.requestJson = async (url) => {
+    if (url.includes('register')) {
+      return { code: 0, device_id_str: '999003', install_id_str: '888003' };
+    }
+    const seq = ++requestSeq;
+    if (seq === 1) {
+      await firstGate;
+      throw Object.assign(new Error('Request aborted'), { code: 'ERR_CANCELED' });
+    }
+    return { code: 0, data: { '40010': mockEntry('40010') } };
+  };
+
+  try {
+    const controller = new AbortController();
+    const p1 = appSource.fetchAppPlayUrl('40010', { signal: controller.signal });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // Caller 1 aborts; a back-to-back Caller 2 must get a fresh upstream request rather than Caller 1's abort
+    controller.abort(new DOMException('The operation was aborted', 'AbortError'));
+    const p2 = appSource.fetchAppPlayUrl('40010');
+    releaseFirst();
+
+    await assert.rejects(p1, err => err?.name === 'AbortError');
+    const play2 = await p2;
+    assert.equal(play2.url, 'https://qznovelvod.com/video_40010.mp4');
+    assert.equal(requestSeq, 2);
+    assert.equal(fallbackCalls, 0);
+
+    // Direct ERR_CANCELED without caller signal also must not invoke openhongguo fallback
+    requestSeq = 0;
+    appSource.clearEntryCache();
+    appSource.requestJson = async (url) => {
+      if (url.includes('register')) {
+        return { code: 0, device_id_str: '999003', install_id_str: '888003' };
+      }
+      requestSeq++;
+      throw Object.assign(new Error('Canceled internally'), { code: 'ERR_CANCELED' });
+    };
+    await assert.rejects(appSource.fetchAppPlayUrl('40011'), { code: 'ERR_CANCELED' });
+    assert.equal(requestSeq, 1);
+    const reason = new Error('already canceled');
+    await assert.rejects(appSource.fetchAppPlayUrl('40012', { signal: AbortSignal.abort(reason) }), err => err === reason);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requestSeq, 1);
+    assert.equal(fallbackCalls, 0);
+  } finally {
+    openhongguoSource.fetchOpenhongguoPlayUrl = originalOpenhongguoPlay;
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
     getPlaybackDevice.reset();

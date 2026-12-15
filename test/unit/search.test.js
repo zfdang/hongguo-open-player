@@ -102,3 +102,222 @@ test('catalog preserves terminal empty pages and never substitutes another categ
   catalog.browseList = async () => ({ success: false, error: 'upstream unavailable' });
   await assert.rejects(service.catalog({ category: 'comic-drama' }), /所选分类/);
 });
+
+test('App search extracts nested lynx_data seasons, skips unplayable albums, and matches alias_name', () => {
+  const payload = {
+    search_tabs: [{
+      tab_type: 11,
+      has_more: true,
+      next_offset: 6,
+      search_id: 'sid-1',
+      data: [
+        {
+          video_data: [{ series_id: '100001', title: '持械入宋', episode_cnt: 100, content_type: 1004 }],
+          search_high_light: { title: { text: '持械入宋' }, alias_name: { text: '持械入宋：第一季' } }
+        },
+        {
+          cell_name: '系列剧',
+          lynx_data: JSON.stringify({
+            cell_data: [
+              { video_data: [{ series_id: '100002', title: '持械入宋：第二季', episode_cnt: 100, content_type: 1004 }] },
+              { video_data: [{ series_id: '100003', title: '持械入宋：第三季', episode_cnt: 100, content_type: 1004 }] },
+              { video_data: [{ series_id: '100001', title: '持械入宋', episode_cnt: 100, content_type: 1004 }] }
+            ]
+          })
+        },
+        {
+          video_data: [{ series_id: '100004', title: '持械入宋', vid: '', content_type: 1003, album_info: { episode_cnt: 32 } }]
+        },
+        {
+          cell_name: '其他版本',
+          lynx_data: JSON.stringify({
+            cell_data: [
+              { video_data: [{ series_id: '100005', title: '山河版本', alias_name: '持械入宋前传', episode_cnt: 80, content_type: 1004 }] }
+            ]
+          })
+        }
+      ]
+    }]
+  };
+
+  const parsed = app.parseSearchPayload(payload, { page: 1, keyword: '持械入宋' });
+  assert.deepEqual(parsed.results.map(r => r.series_id), ['100001', '100002', '100003', '100005']);
+  assert.equal(parsed.hasMore, true);
+});
+
+test('App and Web search stop pagination at upstream recommendation tail', () => {
+  const unmatchedCells = Array.from({ length: 10 }, (_, idx) => ({
+    video_data: [{ series_id: String(200010 + idx), title: `无关推荐${idx}`, content_type: 1004 }]
+  }));
+  const appTail = app.parseSearchPayload({
+    search_tabs: [{
+      tab_type: 11,
+      has_more: true,
+      data: [
+        { video_data: [{ series_id: '200001', title: '持械入宋：第十一季', content_type: 1001 }] },
+        ...unmatchedCells
+      ]
+    }]
+  }, { page: 2, keyword: '持械入宋' });
+  assert.equal(appTail.results.length, 1);
+  assert.equal(appTail.hasMore, false);
+  assert.equal(appTail.nextPage, null);
+
+  const webTail = web.parseSearchResponse({
+    searchList: [
+      webDrama('300001', '持械入宋'),
+      ...Array.from({ length: 9 }, (_, idx) => webDrama(String(300010 + idx), `无关推荐${idx}`))
+    ],
+    totalCount: 100,
+    pageNum: 2,
+    hasMore: true
+  }, { keyword: '持械入宋' });
+  assert.equal(webTail.results.length, 1);
+  assert.equal(webTail.hasMore, false);
+});
+
+test('App search performs bounded 1-step lookahead on short page 1 and handles lookahead failures', async t => {
+  const playbackDevice = require('../../src/server/native/playback-device');
+  const origGetDevice = playbackDevice.getPlaybackDevice;
+  playbackDevice.getPlaybackDevice = async () => ({
+    device_id: '123456789012345',
+    iid: '234567890123456',
+    cdid: '11111111-1111-4111-8111-111111111111'
+  });
+  t.after(() => { playbackDevice.getPlaybackDevice = origGetDevice; });
+
+  const page1Payload = {
+    search_tabs: [{
+      tab_type: 11,
+      has_more: true,
+      next_offset: 6,
+      search_id: 's1',
+      data: [
+        { video_data: [{ series_id: '100001', title: '持械入宋', episode_cnt: 100, content_type: 1004 }] },
+        {
+          cell_name: '系列剧',
+          lynx_data: JSON.stringify({
+            cell_data: [
+              { video_data: [{ series_id: '100002', title: '持械入宋：第二季', episode_cnt: 100, content_type: 1004 }] }
+            ]
+          })
+        }
+      ]
+    }]
+  };
+
+  const page2TailPayload = {
+    search_tabs: [{
+      tab_type: 11,
+      has_more: true,
+      next_offset: 26,
+      search_id: 's1',
+      data: [
+        { video_data: [{ series_id: '100003', title: '持械入宋：第十一季', content_type: 1001 }] },
+        ...Array.from({ length: 9 }, (_, idx) => ({
+          video_data: [{ series_id: String(200010 + idx), title: `无关推荐${idx}`, content_type: 1004 }]
+        }))
+      ]
+    }]
+  };
+
+  let calls = 0;
+  const merged = await app.searchApp('持械入宋', {
+    page: 1,
+    request: async () => {
+      calls++;
+      return calls === 1 ? page1Payload : page2TailPayload;
+    }
+  });
+  assert.equal(calls, 2);
+  assert.equal(merged.page, 1);
+  assert.deepEqual(merged.results.map(r => r.series_id), ['100001', '100002', '100003']);
+  assert.equal(merged.hasMore, false);
+  assert.equal(merged.nextPage, null);
+
+  let failCalls = 0;
+  const fallback = await app.searchApp('持械入宋', {
+    page: 1,
+    request: async () => {
+      failCalls++;
+      if (failCalls === 2) throw new Error('network error');
+      return page1Payload;
+    }
+  });
+  assert.equal(fallback.results.length, 2);
+  assert.equal(fallback.hasMore, true);
+});
+
+test('App search supports tab_type 29, alias_name title promotion, actor highlight matching, and trailingUnmatched >= 10 cutoff', () => {
+  const { signedSearchRequest } = require('../../src/server/native/app-source');
+  const signed = signedSearchRequest({
+    keyword: '持械入宋',
+    page: 1,
+    identity: {
+      device_id: '123456789012345',
+      iid: '234567890123456',
+      cdid: '11111111-1111-4111-8111-111111111111'
+    }
+  });
+  assert.match(signed.url, /tab_type=29/);
+  assert.match(signed.url, /version_code=73932/);
+
+  const tab29Payload = {
+    search_tabs: [
+      { tab_type: 11, has_more: true, data: [] },
+      {
+        tab_type: 29,
+        has_more: true,
+        next_offset: 20,
+        search_id: 'sid-29',
+        data: [
+          {
+            video_data: [{ series_id: '7671966197985856536', title: '持械入宋', episode_cnt: 100, content_type: 1004 }],
+            search_high_light: {
+              title: { text: '持械入宋' },
+              alias_name: { text: '持械入宋：第一季' }
+            }
+          }
+        ]
+      }
+    ]
+  };
+  const promoted = app.parseSearchPayload(tab29Payload, { page: 1, keyword: '持械入宋' });
+  assert.equal(promoted.results.length, 1);
+  assert.equal(promoted.results[0].series_title, '持械入宋：第一季');
+  assert.equal(promoted.hasMore, true);
+
+  const actorPayload = {
+    search_tabs: [{
+      tab_type: 29,
+      has_more: true,
+      data: [{
+        video_data: [{ series_id: '7706160633519033369', title: '许你向阳', episode_cnt: 82, content_type: 1004 }],
+        search_high_light: {
+          actor: { text: '王小亿,代高政,宁一', rich_text: '王小亿,<em>代高政</em>,宁一' }
+        }
+      }]
+    }]
+  };
+  const actorMatched = app.parseSearchPayload(actorPayload, { page: 1, keyword: '代高政' });
+  assert.equal(actorMatched.results.length, 1);
+  assert.equal(actorMatched.results[0].series_title, '许你向阳');
+
+  const narrowPayload = {
+    search_tabs: [{
+      tab_type: 29,
+      has_more: true,
+      data: [
+        ...Array.from({ length: 5 }, (_, idx) => ({
+          video_data: [{ series_id: String(300001 + idx), title: `好一个乖乖女${idx}`, content_type: 1004 }]
+        })),
+        ...Array.from({ length: 12 }, (_, idx) => ({
+          video_data: [{ series_id: String(300100 + idx), title: `无关推荐${idx}`, content_type: 1004 }]
+        }))
+      ]
+    }]
+  };
+  const narrowParsed = app.parseSearchPayload(narrowPayload, { page: 1, keyword: '好一个乖乖女' });
+  assert.equal(narrowParsed.results.length, 5);
+  assert.equal(narrowParsed.hasMore, false);
+});

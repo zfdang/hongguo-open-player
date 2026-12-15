@@ -341,7 +341,7 @@ class StreamService {
   /**
    * 预加载下一集 (Prefetch)
    */
-  prefetch(vid, quality = 'auto', metadataOnly = false, minValidityMs = 0, nextVids = [], allowHevc = true) {
+  prefetch(vid, quality = 'auto', metadataOnly = false, minValidityMs = 0, allowHevc = true) {
     if (!vid || !/^\d{1,30}$/.test(String(vid))) return;
     const key = this.cacheKey(vid, quality, allowHevc);
     if (metadataOnly && this.plans.get(key)?.expires > Date.now() + minValidityMs) return;
@@ -358,7 +358,7 @@ class StreamService {
       if (metadataOnly) {
         const controller = new AbortController();
         this.planPrefetch = controller;
-        this.getStreamingPlan(String(vid), quality, controller.signal, minValidityMs, nextVids, false, allowHevc).then(() => {
+        this.getStreamingPlan(String(vid), quality, controller.signal, minValidityMs, false, allowHevc).then(() => {
           logger.info('StreamService', `[Prefetch] 成功预热下一集流分片元数据: vid=${vid}`);
         }).catch(error => {
           if (!controller.signal.aborted) logger.warn('StreamService', `[Prefetch] 下一集元数据预热失败: ${error.message}`);
@@ -390,7 +390,7 @@ class StreamService {
   /**
    * 处理 HTTP Range 播放请求 (边下边解边播的核心接口)
    */
-  async getStreamingPlan(vid, quality, signal, minValidityMs = 0, nextVids = [], progressive = false, allowHevc = true, refreshedAfterRedirect = false) {
+  async getStreamingPlan(vid, quality, signal, minValidityMs = 0, progressive = false, allowHevc = true, refreshedAfterRedirect = false) {
     const key = this.cacheKey(vid, quality, allowHevc);
     const cached = this.plans.get(key);
     if (cached && (cached.active || cached.expires > Date.now() + minValidityMs)) { this.plans.delete(key); this.plans.set(key, cached); return cached.plan; }
@@ -403,7 +403,6 @@ class StreamService {
       allowHevc,
       allowHevcTranscode: this.canTranscodeHevc(),
       signal,
-      nextVids,
       refresh: refreshedAfterRedirect,
     });
     if (this.needsTranscode(info.codec, allowHevc)) {
@@ -450,7 +449,7 @@ class StreamService {
       logger.warn('StreamService', `CDN 302 跳转失败，刷新上游取址后重试一次: vid=${vid}`);
       this.plans.delete(key);
       appSource.clearEntryCache?.(vid);
-      return this.getStreamingPlan(vid, quality, signal, minValidityMs, nextVids, progressive, allowHevc, true);
+      return this.getStreamingPlan(vid, quality, signal, minValidityMs, progressive, allowHevc, true);
     }
     throw lastError || new Error('视频源不可用');
   }
@@ -526,17 +525,6 @@ class StreamService {
         }
       }
     }
-    const nextVids = [];
-    if (req.query?.next_vids) {
-      for (const v of req.query.next_vids.split(',')) {
-        const clean = v.trim();
-        if (/^\d{1,30}$/.test(clean) && !nextVids.includes(clean)) nextVids.push(clean);
-      }
-    }
-    if (req.query?.next_vid) {
-      const clean = String(req.query.next_vid).trim();
-      if (/^\d{1,30}$/.test(clean) && !nextVids.includes(clean)) nextVids.push(clean);
-    }
     try {
       logger.info('StreamService', `收到流媒体Range请求: vid=${vid}, Range=${req.headers.range || '全量'}, quality=${quality}`);
       if (this.cache.has(planKey) || (allowHevc && this.cache.has(String(vid)))) {
@@ -557,7 +545,7 @@ class StreamService {
         return;
       }
       const progressive = req.query?.mse === '1' || req.query?.mse === 'stream';
-      const plan = await this.getStreamingPlan(vid, quality, controller.signal, 0, nextVids, progressive, allowHevc);
+      const plan = await this.getStreamingPlan(vid, quality, controller.signal, 0, progressive, allowHevc);
       if (!plan) return await this.handleBufferedStream(req, res, vid, allowHevc);
       const planEntry = this.plans.get(planKey);
       if (planEntry?.plan === plan) planEntry.active = true;
@@ -620,9 +608,7 @@ class StreamService {
       if (req.method === 'HEAD') { res.end(); return; }
       await pipeline(Readable.from(plan.read(start, end, controller.signal), { objectMode: false, highWaterMark: 64 * 1024 }), res);
       logger.info('StreamService', `流式分片传输完成: vid=${vid}, 区间=${start}-${end}/${total}, 耗时=${Date.now() - t0}ms`);
-      const followVids = nextVids.filter(v => v !== String(req.query?.next_vid) && v !== String(vid));
-      if (allowHevc) this.prefetch(req.query?.next_vid, quality, true, 0, followVids);
-      else this.prefetch(req.query?.next_vid, quality, true, 0, followVids, false);
+      this.prefetch(req.query?.next_vid, quality, true, 0, allowHevc);
     } catch (error) {
       const isClientAbort = controller.signal.aborted ||
         error.name === 'AbortError' ||
@@ -668,17 +654,8 @@ class StreamService {
         res.removeListener?.('close', disconnected);
       }
       if (res.destroyed) return;
-      const nextVids = [];
-      if (req.query?.next_vids) {
-        for (const v of req.query.next_vids.split(',')) {
-          const clean = v.trim();
-          if (/^\d{1,30}$/.test(clean) && !nextVids.includes(clean)) nextVids.push(clean);
-        }
-      }
-      const followVids = nextVids.filter(v => v !== String(req.query?.next_vid) && v !== String(vid));
       if (req.method === 'GET' && !res.destroyed) {
-        if (allowHevc) this.prefetch(req.query?.next_vid, req.query?.quality || 'auto', false, 0, followVids);
-        else this.prefetch(req.query?.next_vid, req.query?.quality || 'auto', false, 0, followVids, false);
+        this.prefetch(req.query?.next_vid, req.query?.quality || 'auto', false, 0, allowHevc);
       }
       const total = buffer.length;
       const range = req.headers.range;

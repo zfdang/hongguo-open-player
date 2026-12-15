@@ -1,6 +1,6 @@
 # 红果短剧桌面版 (jackotom / hongguo-drama) 架构与设计分析
 
-> **核对提示（2026-10-27）**：本文是研究笔记，部分表述需要按实际源码和版本复核。已检查的开源源码中 `playback-device.js` 实现了匿名设备注册，`app-source.js` 包含请求处理与签名相关代码；因此“没有设备注册”“App 回退仅使用静态参数”等说法不适合作为设计事实。`decryptMp4File` 使用 `readFileSync` 整文件读入内存，不能据此称文件处理已流式化。官网可播范围、性能和稳定性也不能由单个版本或样本推广到所有剧集。请以 [产品设计与技术架构](产品设计与技术架构.md) 中的验证范围为准。
+> **核对提示（2026-10-27）**：本文是研究笔记，部分表述需要按实际源码和版本复核。已检查的开源源码中 `playback-device.js` 实现了匿名设备注册，`app-source.js` 包含请求处理与签名相关代码；因此“没有设备注册”“App 回退仅使用静态参数”等说法不适合作为设计事实。官网可播范围、性能和稳定性也不能由单个版本或样本推广到所有剧集。请以 [产品设计与技术架构](产品设计与技术架构.md) 中的验证范围为准。
 
 > 本文档为参考架构解析文档，梳理了开源项目 [`jackotom/hongguo-drama`](https://github.com/jackotom/hongguo-drama)（前身为 `hongguo-downloader`，GPL-3.0 协议）的架构设计、多片源策略及媒体处理机制，作为本项目设计与技术选型的参考资料。
 
@@ -200,10 +200,13 @@ function deriveKey(spadeA) {
 }
 ```
 
-### 4.2 独立 Worker 线程解密 (`decrypt-worker.cjs`)
-视频解密涉及密集的位运算和大内存 Buffer 搬运，若在 Electron 主进程中执行会导致窗口卡死或 IPC 超时。项目通过 `node:worker_threads` 进行隔离：
-* **内存版解密 (`decryptMp4Buffer`)**：供在线播放器实时加载未落盘的数据；
-* **文件版解密 (`decryptMp4File`)**：供下载管线使用，直接以流方式读取加密 `.mp4` 文件，重构 MP4 头部，执行 AES-128-CTR 解密后落盘为标准 MP4，支持外部取消信号（`AbortSignal`）。
+### 4.2 与本仓库播放路径的区别
+
+参考项目的文件解密实现会将整个文件读入内存。下文仅描述本仓库 `hongguo-open-player` 的在线播放路径。
+
+`streamService.js` 优先使用 `rangeMedia.prepareRangeMedia` 构建分片播放计划。需要完整缓冲时，`loadBuffer` 根据编码选择转码或调用 `decryptMp4Buffer` 在内存中处理视频。
+
+`video_tab` 每次请求一个分集。播放器通过 `next_vid` 提示服务端预热下一集，并在距片尾约 45 秒时请求刷新下一集的播放计划。后续多集的播放模型不会随当前请求批量写入缓存。
 
 ---
 

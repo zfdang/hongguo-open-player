@@ -66,27 +66,38 @@ async function runTests() {
     assert.strictEqual(searchRes.status, 200);
     const searchResults = searchRes.data?.results || [];
     assert(searchResults.length > 0, '搜索应返回结果');
-    const targetDrama = searchResults[0];
     console.log(`  ✅ 搜索关键词 "${testKeyword}" 成功，返回 ${searchResults.length} 条记录:`);
-    console.log(`     首位匹配剧目: 《${targetDrama.series_title}》 (series_id: ${targetDrama.series_id})\n`);
-    console.log(`     首位匹配剧目: 《${targetDrama.series_title}》 (series_id: ${targetDrama.series_id})\n`);
 
-    // 4. 验证全部分集列表获取
+    // 4. 首集可能免费，选择实际分集列表包含第 5 集或更后分集的剧目。
     console.log('▶ [4/8] 验证剧集全集拉取 (GET /api/series/:seriesId)...');
-    const seriesId = targetDrama.series_id || '7696091370296970265';
-    const seriesRes = await client.get(`${BASE_URL}/api/series/${seriesId}`);
-    assert.strictEqual(seriesRes.status, 200);
-    const seriesData = seriesRes.data;
-    assert.strictEqual(seriesData.series_id, seriesId);
-    assert(Array.isArray(seriesData.episodes) && seriesData.episodes.length > 0, '剧目应返回分集数组');
-    console.log(`  ✅ 《${seriesData.series_title}》分集列表加载成功，共 ${seriesData.episodes.length} 集全部就绪:`);
-    console.log(`     第 1 集 vid: ${seriesData.episodes[0].vid}`);
-    console.log(`     第 4 集 vid: ${seriesData.episodes[3].vid}`);
-    console.log(`     末尾集 vid: ${seriesData.episodes[seriesData.episodes.length - 1].vid}\n`);
+    const candidates = [...searchResults, ...catalogDramas].filter(item => item.series_id);
+    const rank = item => item.episode_count >= 10 ? 0 : item.episode_count >= 5 ? 1 : 2;
+    candidates.sort((a, b) => rank(a) - rank(b));
+    const ids = new Set(candidates.map(item => String(item.series_id)));
+    let seriesData;
+    let targetEpisodes;
+    for (const id of [...ids].slice(0, 5)) {
+      const seriesRes = await client.get(`${BASE_URL}/api/series/${id}`);
+      assert.strictEqual(seriesRes.status, 200);
+      const data = seriesRes.data;
+      assert.strictEqual(data.series_id, id);
+      assert(Array.isArray(data.episodes) && data.episodes.length > 0, '剧目应返回分集数组');
+      const later = data.episodes.filter(ep => ep.vid_index >= 5);
+      if (!later.length) continue;
+      seriesData = data;
+      targetEpisodes = [...new Set([
+        later.find(ep => ep.vid_index === 10),
+        later.find(ep => ep.vid_index === 5),
+        later.at(-1),
+      ].filter(Boolean))];
+      break;
+    }
+    assert(seriesData, '未找到第 5 集及以后的可测试分集，不能用首集代替');
+    const seriesId = seriesData.series_id;
+    console.log(`  ✅ 《${seriesData.series_title}》共 ${seriesData.episodes.length} 集，候选集数 ${targetEpisodes.map(ep => ep.vid_index).join('、')}`);
 
     // 5. 验证单集视频解析与 Spade-A 密钥派生
     console.log('▶ [5/8] 验证单集播放信息解析 (GET /api/play/:vid)...');
-    const targetEpisodes = [seriesData.episodes[3], seriesData.episodes[0]].filter(Boolean);
     let playRes;
     let selectedEp;
     let lastErr;
@@ -111,14 +122,15 @@ async function runTests() {
     if (!selectedEp || !playRes || playRes.status !== 200) {
       throw lastErr || new Error('单集解析重试耗尽失败');
     }
-    const ep4 = selectedEp; // 用于后续流媒体验证
+    const episodeIndex = selectedEp.vid_index;
+    assert(episodeIndex >= 5);
     assert.strictEqual(playRes.status, 200);
     const playData = playRes.data;
     assert(playData.url, '应解析出有效的媒体 URL');
     if (playData.contentKeyHex !== null && playData.contentKeyHex !== undefined) {
       assert.match(playData.contentKeyHex, /^[0-9a-f]{32}$/i, 'AES-128 解密密钥应为 32 位十六进制字符串');
     }
-    console.log(`  ✅ 第 4 集 (${ep4.vid}) 解析成功:`);
+    console.log(`  ✅ 第 ${episodeIndex} 集 (${selectedEp.vid}) 解析成功:`);
     console.log(`     编码: ${playData.codec}`);
     console.log(`     清晰度: ${playData.quality}`);
     console.log(`     AES-128 密钥派生: ${playData.contentKeyHex ? '成功' : '无需（未加密直出片源）'}\n`);
@@ -126,7 +138,7 @@ async function runTests() {
     // 6. 验证流式边下边解边播代理与 Range 分片支持
     console.log('▶ [6/8] 验证流媒体解密代理服务 (GET /api/stream/:vid)...');
     // 6.1 HEAD 请求验证
-    const headRes = await client.head(`${BASE_URL}/api/stream/${ep4.vid}`);
+    const headRes = await client.head(`${BASE_URL}/api/stream/${selectedEp.vid}`);
     assert.strictEqual(headRes.status, 200);
     assert.strictEqual(headRes.headers['content-type'], 'video/mp4');
     assert.strictEqual(headRes.headers['accept-ranges'], 'bytes');
@@ -134,7 +146,7 @@ async function runTests() {
     assert(totalBytes > 1024 * 1024, '解密后的 MP4 体积应大于 1MB');
 
     // 6.2 Range 分片请求验证 (bytes=0-1023)
-    const rangeRes = await client.get(`${BASE_URL}/api/stream/${ep4.vid}`, {
+    const rangeRes = await client.get(`${BASE_URL}/api/stream/${selectedEp.vid}`, {
       headers: { Range: 'bytes=0-1023' },
       responseType: 'arraybuffer'
     });
@@ -157,8 +169,8 @@ async function runTests() {
       series_id: seriesId,
       series_title: seriesData.series_title,
       cover: seriesData.cover,
-      episode_index: 4,
-      vid: ep4.vid,
+      episode_index: episodeIndex,
+      vid: selectedEp.vid,
       position_sec: 45.5,
       duration_sec: 152.0
     };
@@ -168,7 +180,7 @@ async function runTests() {
     const historyRes = await client.get(`${BASE_URL}/api/history`);
     const histItem = (historyRes.data || []).find(h => h.series_id === seriesId);
     assert(histItem, '观影历史中应查到刚刚观看的短剧');
-    assert.strictEqual(histItem.episode_index, 4);
+    assert.strictEqual(histItem.episode_index, episodeIndex);
     assert.strictEqual(histItem.position_sec, 45.5);
 
     const favoritePayload = { series_id: seriesId, series_title: seriesData.series_title, cover: seriesData.cover, episode_count: seriesData.total };

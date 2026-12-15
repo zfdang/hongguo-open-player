@@ -77,7 +77,7 @@ test('real transport refreshes cookies on HTTP 200 empty bodies and sends them o
     calls++;
     return { status: 200, statusText: 'OK', config,
       headers: { 'x-tt-logid': `trace-${calls}`, 'set-cookie': calls === 1
-        ? ['primary=PRIVATE_PRIMARY; Domain=snssdk.com; Path=/']
+        ? ['primary=PRIVATE_PRIMARY; Path=/']
         : calls === 2 ? ['sid=TOP_SECRET; Domain=fqnovel.com; Path=/; Max-Age=3600'] : [] },
       data: calls <= 2 ? '' : JSON.stringify({ code: 0, data: { '123456': { video_model: { video_list: [{
         codec_type: 'h264', definition: '1080p', vwidth: 1080, vheight: 1920,
@@ -156,4 +156,29 @@ test('relative cookie lifetime is fixed at receipt and does not slide on reads o
   const expired = restored.serializeSync();
   expired.cookies[0].expires = new Date(0).toISOString();
   assert.equal(createJar({ cookie_jar: expired }).getCookieStringSync(PLAYBACK_URL), '');
+});
+
+test('video_tab diagnostics require a nonempty model for the requested episode', async t => {
+  const diagnostics = [];
+  t.mock.method(logger, 'info', (scope, message, fields) => {
+    if (scope === 'AppRequest') diagnostics.push(fields.has_requested_video);
+  });
+  const model = { video_list: [{ codec_type: 'h264' }] };
+  const rows = [
+    { '456': { video_model: model }, '123': {} },
+    { '123': { video_model: 'invalid JSON' } },
+    { '123': { video_model: { video_list: [] } } },
+    { '123': { video_model: JSON.stringify(model) } },
+    { '123': { video_model: model } },
+  ];
+  const original = axios.defaults.adapter;
+  t.after(() => { axios.defaults.adapter = original; });
+  for (const video_model_data of rows) {
+    axios.defaults.adapter = async config => ({
+      status: 200, headers: {}, config,
+      data: JSON.stringify({ code: 0, data: { video_model_data } }),
+    });
+    await appSource.requestJson(appSource.TAB_APIS[0], { diagnostics: { vid: '123' } }, Date.now() + 1000);
+  }
+  assert.deepEqual(diagnostics, [false, false, false, true, true]);
 });

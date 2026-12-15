@@ -1406,7 +1406,7 @@ test('late preference loading preserves changes made by the user', async () => {
   assert.equal(updates[0].playbackRate, '2.0');
 });
 
-test('prefetch is requested near the end using remaining playback time and includes next_vids', async () => {
+test('prefetch is requested near the end using remaining playback time for the immediate next episode', async () => {
   const calls = [];
   const state = client(async (url, options) => {
     calls.push([url, options]);
@@ -1430,7 +1430,7 @@ test('prefetch is requested near the end using remaining playback time and inclu
   assert.equal(calls.filter(([url]) => url.startsWith('/api/prefetch/222')).length, 0);
   state.videoEl.value.currentTime = 112;
   state.onTimeUpdate(); state.onTimeUpdate();
-  assert.equal(calls.filter(([url, options]) => url === '/api/prefetch/222?next_vids=333%2C444%2C555' && options.method === 'POST').length, 1);
+  assert.equal(calls.filter(([url, options]) => url === '/api/prefetch/222' && options.method === 'POST').length, 1);
 });
 
 test('danmaku settings close on outside pointer interactions but remain open inside', () => {
@@ -1451,7 +1451,7 @@ test('danmaku settings close on outside pointer interactions but remain open ins
   assert.equal(state.showDanmakuSettings.value, false);
 });
 
-test('currentStreamUrl includes next_vid and next_vids from upcoming episodes', async () => {
+test('currentStreamUrl includes only the immediate next episode', async () => {
   const state = client(async () => response({}));
   state.activeEpisodes.value = [
     { vid: '101', vid_index: 1 },
@@ -1460,10 +1460,10 @@ test('currentStreamUrl includes next_vid and next_vids from upcoming episodes', 
     { vid: '104', vid_index: 4 }
   ];
   state.activeEpisodeIndex.value = 1;
-  assert.equal(state.currentStreamUrl.value, '/api/stream/101?next_vid=102&next_vids=102%2C103%2C104');
+  assert.equal(state.currentStreamUrl.value, '/api/stream/101?next_vid=102');
 
   state.activeEpisodeIndex.value = 2;
-  assert.equal(state.currentStreamUrl.value, '/api/stream/102?next_vid=103&next_vids=103%2C104');
+  assert.equal(state.currentStreamUrl.value, '/api/stream/102?next_vid=103');
 
   state.activeEpisodeIndex.value = 3;
   assert.equal(state.currentStreamUrl.value, '/api/stream/103?next_vid=104');
@@ -1955,4 +1955,67 @@ test('progress save failure surfaces the server error instead of a misleading di
   await new Promise(resolve => setImmediate(resolve));
   assert.match(state.toastText.value, /本地数据文件损坏/);
   assert.doesNotMatch(state.toastText.value, /数据目录是否可写/);
+});
+
+test('openTheater enters theater immediately with preliminary metadata and supports retry on failure', async () => {
+  let resolveSeries;
+  let seriesCalls = 0;
+  const state = client(url => {
+    if (url.startsWith('/api/series/')) {
+      seriesCalls++;
+      return new Promise(resolve => { resolveSeries = resolve; });
+    }
+    return response({ success: true, items: [] });
+  });
+
+  const drama = {
+    series_id: '7671966197985856536',
+    series_title: '持械入宋',
+    cover: 'https://img.test/song.jpg',
+    episode_count: 100,
+    description: '现代小队穿越宋朝'
+  };
+
+  const pending = state.openTheater(drama);
+  assert.equal(state.viewMode.value, 'theater');
+  assert.equal(state.loadingSeries.value, true);
+  assert.equal(state.isBuffering.value, true);
+  assert.equal(state.activeSeries.value.series_title, '持械入宋');
+  assert.equal(state.activeSeries.value.total, 100);
+  assert.equal(state.currentStreamUrl.value, '');
+
+  // While loadingSeries is true, video error and stall checks must not fire prematurely
+  state.onVideoError({ target: state.videoEl.value });
+  assert.equal(state.videoErrorMessage.value, '');
+  state.isPlaying.value = true;
+  state.checkPlaybackStall();
+  assert.equal(state.videoErrorMessage.value, '');
+
+  // Simulate series fetch failure -> clear loading/buffering and show retryable error
+  resolveSeries(response({ error: '剧集加载超时' }));
+  await pending;
+  assert.equal(state.loadingSeries.value, false);
+  assert.equal(state.isBuffering.value, false);
+  assert.match(state.videoErrorMessage.value, /加载剧集失败：剧集加载超时/);
+
+  // Retrying before episodes exist re-invokes openTheater for the same drama
+  const retried = state.retryCurrentEpisode();
+  assert.equal(seriesCalls, 2);
+  assert.equal(state.loadingSeries.value, true);
+  assert.equal(state.videoErrorMessage.value, '');
+  resolveSeries(response({
+    series_id: '7671966197985856536',
+    series_title: '持械入宋：第一季',
+    total: 100,
+    episodes: [{ vid: '9001', vid_index: 1, title: '第 1 集' }]
+  }));
+  await retried;
+  assert.equal(state.loadingSeries.value, false);
+  assert.equal(state.activeEpisodes.value.length, 1);
+  assert.equal(state.currentStreamUrl.value, '/api/stream/9001');
+
+  const html = fs.readFileSync(require.resolve('../../src/client/index.html'), 'utf8');
+  assert.match(html, /:src="currentStreamUrl \|\| undefined"/);
+  assert.match(html, /正在加载剧集信息\.\.\./);
+  assert.match(html, /sidebar-episodes-loading/);
 });
