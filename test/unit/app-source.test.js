@@ -462,13 +462,13 @@ test('fetchAppPlayUrl enters RATE_LIMIT_COOLDOWN cleanly when all video_tab host
 
   try {
     await assert.rejects(
-      appSource.fetchAppPlayUrl('40008'),
+      appSource.fetchAppPlayUrl('40008', { autoRotate: false }),
       err => err.code === 'RATE_LIMIT_COOLDOWN' && err.status === 503
     );
     const callsAfterCooldown = playCalls;
     // Subsequent call during cooldown should fail fast without making upstream requests
     await assert.rejects(
-      appSource.fetchAppPlayUrl('40009'),
+      appSource.fetchAppPlayUrl('40009', { autoRotate: false }),
       err => err.code === 'RATE_LIMIT_COOLDOWN' && err.status === 503
     );
     assert.equal(playCalls, callsAfterCooldown);
@@ -633,5 +633,40 @@ test('fetchAppEpisodeList rejects mismatched series and incomplete episode lists
   } finally {
     appSource.requestJson = originalRequest;
     getPlaybackDevice.reset();
+  }
+});
+
+test('fetchAppPlayUrl auto-rotates the limited device before falling back to openhongguo', async () => {
+  const { getPlaybackDevice } = require('../../src/server/native/playback-device');
+  const openhongguoSource = require('../../src/server/native/openhongguo-source');
+  const originalRequest = appSource.requestJson;
+  const originalOpenhongguoPlay = openhongguoSource.fetchOpenhongguoPlayUrl;
+  appSource.resetAutoRotateStateForTest();
+  appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+  let identitySeq = 0;
+  let playCalls = 0;
+  let openCalls = 0;
+  openhongguoSource.fetchOpenhongguoPlayUrl = async () => { openCalls++; throw new Error('should not be called'); };
+  appSource.requestJson = async (url) => {
+    if (url.includes('register')) {
+      identitySeq++;
+      return { code: 0, device_id_str: String(900000 + identitySeq), install_id_str: String(800000 + identitySeq) };
+    }
+    playCalls++;
+    if (playCalls <= 3) throw Object.assign(new Error('empty'), { code: 'EMPTY_RESPONSE' });
+    return { code: 0, data: { '50001': { video_model: mockEntry('50001').video_model } } };
+  };
+  try {
+    const result = await appSource.fetchAppPlayUrl('50001');
+    assert.ok(result.url);
+    assert.equal(openCalls, 0);
+    assert.ok(playCalls > 3, 'expected a retry with a fresh device');
+  } finally {
+    openhongguoSource.fetchOpenhongguoPlayUrl = originalOpenhongguoPlay;
+    appSource.requestJson = originalRequest;
+    appSource.clearEntryCache();
+    getPlaybackDevice.reset();
+    appSource.resetAutoRotateStateForTest();
   }
 });

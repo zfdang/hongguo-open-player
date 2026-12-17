@@ -431,6 +431,11 @@ function markPlaybackCooldown(devKey) {
         playbackCooldownByDevKey.delete(playbackCooldownByDevKey.keys().next().value);
     }
 }
+// 空响应/风控冷却本质是当前匿名设备被限流：先换新身份重试一次，避免用户被动等待整段冷却。
+// 与 hongguo-drama 9.9.x 一致，换设备有 30s 节流且每次取址最多一次，防止高频注册风暴。
+const AUTO_ROTATE_MIN_INTERVAL_MS = 30000;
+let lastAutoRotateAt = 0;
+function resetAutoRotateStateForTest() { lastAutoRotateAt = 0; }
 
 function clearEntryCache(vid) {
     if (vid) {
@@ -749,6 +754,23 @@ async function fetchAppPlayUrl(vid, options = {}) {
         // 取消（含内部竞态取消）直接透传，避免误触发 openhongguo 降级请求
         options.signal?.throwIfAborted();
         if (isCancellation(error)) throw error;
+        const identityLimited = error?.code === 'EMPTY_RESPONSE' || error?.code === 'RATE_LIMIT_COOLDOWN'
+            || (error?.code === 'BUSINESS_REJECTED' && Number(error?.businessCode) === 110001);
+        if (identityLimited && options.autoRotate !== false
+            && Date.now() - lastAutoRotateAt >= AUTO_ROTATE_MIN_INTERVAL_MS) {
+            lastAutoRotateAt = Date.now();
+            try {
+                const { getPlaybackDevice } = require('./playback-device');
+                const execRequest = (...args) => (module.exports.requestJson || requestJson)(...args);
+                await getPlaybackDevice.rotateDevice(execRequest, options.signal);
+                logger.warn('AppSource', `设备级限流，已自动更换匿名设备并重试本集: vid=${vid}, reason=${error?.code || 'UNKNOWN'}`);
+                return await fetchAppPlayUrlNative(vid, { ...options, refresh: true, autoRotate: false });
+            } catch (rotateError) {
+                options.signal?.throwIfAborted();
+                if (isCancellation(rotateError)) throw rotateError;
+                logger.warn('AppSource', `自动换设备重试失败: vid=${vid}, code=${rotateError?.code || 'UNKNOWN'}, msg=${rotateError?.message || ''}`);
+            }
+        }
         logger.warn('AppSource', `App 取址失败，降级 openhongguo 通道: vid=${vid}, code=${error?.code || 'UNKNOWN'}, msg=${error?.message || ''}`);
         try {
             const { fetchOpenhongguoPlayUrl } = require('./openhongguo-source');
@@ -911,4 +933,4 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
     };
 }
 
-module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, videoDetailRequest, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, tabRequest, TAB_APIS, SEARCH_API, SEARCH_UA, VIDEO_DETAIL_API };
+module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, videoDetailRequest, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, tabRequest, TAB_APIS, SEARCH_API, SEARCH_UA, VIDEO_DETAIL_API, resetAutoRotateStateForTest };
