@@ -83,7 +83,19 @@ test('reports ByteVC2 only when no compatible source is available', async () => 
 });
 
 
-test('fetchAppPlayUrl uses GET video_tab v5 signing and caches returned models in entryCache', async () => {
+// GET vector from jackotom/hongguo-drama f0d766e, playback-signature.test.cjs
+// (N3urda/hongguoTV 7444bb01, PlayerSignTest.kt, GPL-3.0-only).
+test('playback signature matches the fixed GET request vector', () => {
+  const { signPlayer } = require('../../src/server/native/playback-signature');
+  const headers = signPlayer({
+    query: 'aid=1967&device_id=test_device_id&iid=456&version_name=6.5.1.32',
+    ts: 1700000000, randField: 420072733, ladonRandom: Buffer.from('01020304', 'hex'),
+  });
+  assert.equal(headers['x-ladon'], 'AQIDBKM7Y7bWnOIUXmTybD6/MpGbuge4sBwUJsyHVivhtMsH');
+  assert.equal(headers['x-argus'], '8oHu8LnZm0OtJJIaSr1427D+yeH70h5aZTVjoSW7MfFi/hk1LhjTqsEEWYpwcHfK4/2SXuJxTtopRcPeHzVpeFpUD4B4yxEG7REejpCZ1OqeAaLsw/lMebwUjUHrUjnAZCKq0QyimnwdiTiYIsH3GfiK/xlPcFcARqwX7RkI1qnnWUgiJVDEacSm8yhBat6MvDVOa7+U2MgcLu7Q26pFzX8VX5F+ryP76ETs1nRGLmlhHkwyiKb6CETstvGQnJgocgZBNNvlHD2/P+4LWjFMvhNK');
+});
+
+test('fetchAppPlayUrl uses GET video_tab player signing and caches returned models in entryCache', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const requests = [];
@@ -93,19 +105,23 @@ test('fetchAppPlayUrl uses GET video_tab v5 signing and caches returned models i
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     assert.equal(options.method, 'GET');
-    // v04.10.03 mobile playback signing: only khronos/helios/medusa are sent for GET video_tab.
-    assert.ok(options.headers['x-khronos']);
-    assert.ok(options.headers['x-helios']);
-    assert.ok(options.headers['x-medusa']);
-    assert.equal(options.headers['x-ss-stub'], undefined);
     const parsed = new URL(url);
     assert.equal(parsed.pathname, '/reading/bookapi/video_tab/multi_video_model/v1/');
     assert.equal(parsed.searchParams.get('aid'), '8662');
-    assert.equal(parsed.searchParams.get('version_name'), '7.3.9.32');
+    assert.equal(parsed.searchParams.get('version_name'), '7.4.3.32');
+    assert.equal(parsed.searchParams.get('version_code'), '74332');
     assert.equal(parsed.searchParams.get('device_type'), 'PGT-AN10');
     assert.equal(parsed.searchParams.get('video_id'), '10001');
-    assert.equal(parsed.searchParams.has('ts'), false);
-    assert.ok(options.headers['User-Agent'].includes('PGT-AN10'));
+    const ts = parsed.searchParams.get('ts');
+    assert.match(ts, /^\d{10}$/);
+    assert.equal(Math.floor(Number(parsed.searchParams.get('_rticket')) / 1000), Number(ts));
+    assert.equal(options.headers['x-khronos'], ts);
+    assert.equal(options.headers['x-ss-req-ticket'], String(Number(ts) * 1000));
+    assert.ok(options.headers['x-argus']);
+    assert.ok(options.headers['x-ladon']);
+    assert.equal(options.headers['x-ss-stub'], undefined);
+    assert.equal(options.headers['x-medusa'], undefined);
+    assert.equal(options.headers['x-helios'], undefined);
     requests.push({ url });
     return {
       code: 0,

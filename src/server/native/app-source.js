@@ -11,12 +11,13 @@ const logger = require('../services/logger');
 const { getPlaybackDevice } = require('./playback-device');
 const { deviceKey } = require('./device-session');
 const sm3 = require('./sm3');
+const { signPlayer } = require('./playback-signature');
 const { signPlaybackV5 } = require('./v5-sign');
 const { normalizeDownloadQuality, meetsDownloadQuality } = require('./download-quality');
 const localId = () => String(1000000000000000n + BigInt('0x' + crypto.randomBytes(6).toString('hex')));
 const PROCESS_NONCE = crypto.randomBytes(18).toString('base64url');
 const PROCESS_STARTED = Date.now();
-// video_tab GET 主取址通道：通过 v5 签名直接获取当前分集播放模型。
+// video_tab GET 主取址通道，每次只请求当前分集。
 const TAB_APIS = [
     'https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
     'https://api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
@@ -27,9 +28,7 @@ const VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/play
 const APP_DETAIL_UA = 'okhttp/4.12.0';
 const VIDEO_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
 const PLAYBACK_UA = 'com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
-// v5 playback uses the official 7.3.9.32 PGT-AN10 profile (see hongguoTV MobilePlayback.kt).
-const V5_PLAYBACK_UA = 'com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)';
-const V5_PLAYBACK_QUERY = {
+const TAB_QUERY = {
     aid: '8662', app_name: 'novelread', version_code: '74332', version_name: '7.4.3.32',
     channel: 'vivo_8662_64', device_platform: 'android', device_type: 'PGT-AN10',
     os_version: '12', update_version_code: '74332',
@@ -155,26 +154,27 @@ function helios(khronos) {
 
 function branchOf(url, body, khronos) { const bodyMd5 = body ? crypto.createHash('md5').update(body).digest() : Buffer.alloc(16); const q = sm3(url.split('?')[1]); const iv = getIv(getIv(getIv(0x20230928, q), bodyMd5), le32(khronos)); const low = iv & 15; return low - (((low * 171) >> 9) * 3); }
 
-// GET video_tab 通道：同一注册设备身份 + v5 签名器（body=null），query 版本覆写为
-// 7.3.9.32（GET 通道校验该载体），并带 GetVideoModelRequest 的单集参数。
+// video_tab 使用 hongguo-drama 10.0 的播放请求格式。详情接口仍独立使用 V5。
 function tabRequest(vid, identity, apiBase = TAB_APIS[0]) {
     const { device_id, iid, cdid } = identity || {};
-    const values = {
-        ...V5_PLAYBACK_QUERY,
-        version_code: '73932', version_name: '7.3.9.32',
-        manifest_version_code: '73932', update_version_code: '73932', pv_player: '73932',
-        iid: iid || '', cdid: cdid || '', device_id: device_id || '',
+    const ticket = Date.now();
+    const ts = Math.floor(ticket / 1000);
+    const query = pythonUrlEncode({
+        ...TAB_QUERY,
+        iid, cdid, device_id,
         video_id: String(vid), video_id_type: '0', device_level: '1',
         need_all_video_definition: '1', need_mp4_align: '0', use_os_player: '0',
-        video_platform: '1024', source: '0', from_video_id: '',
-    };
-    const { url, headers: signedHeaders } = signPlaybackV5(apiBase, values, null);
+        video_platform: '1024', source: '0', from_video_id: '', ts, _rticket: ticket,
+    });
     return {
-        url,
+        url: `${apiBase}?${query}`,
         headers: {
-            'User-Agent': V5_PLAYBACK_UA,
-            Accept: 'application/json; charset=utf-8',
-            ...signedHeaders,
+            'User-Agent': VIDEO_UA,
+            Accept: 'application/json; charset=utf-8,application/x-protobuf',
+            'Content-Type': 'application/json; charset=UTF-8',
+            'sdk-version': '2', 'x-xs-from-web': '0',
+            'passport-sdk-version': '5051452', 'x-ss-dp': TAB_QUERY.aid,
+            ...signPlayer({ query, ts }),
         },
     };
 }
