@@ -38,7 +38,7 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`desktop lifecycle and
   assert.ok(require('../../package.json').build.files.includes('build/icon.png'));
   if (platform === 'win32') {
     assert.equal(windows[0].options.titleBarStyle, 'hidden');
-    assert.equal(windows[0].options.titleBarOverlay.height, 40);
+    assert.equal(windows[0].options.titleBarOverlay.height, 60);
     assert.ok(require('../../package.json').build.files.includes('build/icon.ico'));
   }
   windows[0].closed = true;

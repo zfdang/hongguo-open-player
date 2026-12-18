@@ -1718,7 +1718,21 @@ body.hide-cursor * {
 }
 
 .theater-sidebar { flex-shrink: 0; }
-html.platform-win .app-header { padding-right: 160px; }
+
+/* Windows：原生最小化/最大化/关闭按钮固定占据右上角约 138px。
+   用一个占位区承接，并以分隔线与搜索框、菜单按钮隔开，
+   避免三组控件挤在一起；占位区保留拖拽窗口能力。 */
+html.platform-win .app-header { padding-right: 20px; }
+html.platform-win .header-right::after {
+  content: '';
+  flex: 0 0 138px;
+  height: 24px;
+  align-self: center;
+  margin-left: 4px;
+  border-left: 1px solid var(--border-color);
+  -webkit-app-region: drag;
+  pointer-events: none;
+}
 
 /* ================= 剧星榜（演员排行榜）与主页弹窗 ================= */
 .actor-ranking-container {

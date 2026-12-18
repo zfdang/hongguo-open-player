@@ -70,7 +70,9 @@ async function buildWindow() {
       : path.join(__dirname, '../client/assets/app-icon.png');
     if (process.platform === 'win32') {
       windowOptions.titleBarStyle = 'hidden';
-      windowOptions.titleBarOverlay = { color: '#14171f', symbolColor: '#ffffff', height: 40 };
+      // 与前端 .app-header 高度(60px)保持一致，使原生最小化/最大化/关闭按钮
+      // 与标题栏内的搜索框、菜单按钮垂直居中对齐，避免高低错落、挤在一起。
+      windowOptions.titleBarOverlay = { color: '#14171f', symbolColor: '#ffffff', height: 60 };
     }
   }
 
