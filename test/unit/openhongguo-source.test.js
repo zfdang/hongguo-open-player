@@ -268,3 +268,81 @@ test('hongguo.fetchEpisodeList immediately falls back and enters cooldown when w
   assert.equal(webCalls, 2);
   assert.equal(fallbackCalls, 2);
 });
+
+function seriesDetail(id, title, count) {
+  return { id, title, description: '测试简介', cover_url: 'https://p3-novel.byteimg.com/cover.jpg', right_text: `全${count}集`, subtitles: [] };
+}
+function episodePage(seriesId, from, count, hasMore = false, cursor = '') {
+  const items = Array.from({ length: count }, (_, i) => ({
+    id: `${seriesId}${String(from + i).padStart(3, '0')}`,
+    series_id: seriesId,
+    number: from + i,
+    title: `第 ${from + i} 集`,
+    cover_url: 'https://p3-novel.byteimg.com/ep.jpg',
+  }));
+  return { items, has_more: hasMore, cursor };
+}
+
+test('episode list uses getSeries + listEpisodes, not the broken getSeriesBatch', async t => {
+  let batchCalls = 0;
+  useClient(t, {
+    resetDevice: async () => {},
+    getSeriesBatch: async () => { batchCalls++; throw sdkError('ANONYMOUS_LIMITED'); },
+    getSeries: async () => seriesDetail('7799000000000001', '新接口测试', 1),
+    listEpisodes: async () => episodePage('7799000000000001', 1, 1),
+  });
+  const result = await openhongguoSource.fetchOpenhongguoEpisodeList('7799000000000001');
+  assert.equal(result.source, 'openhongguo');
+  assert.equal(result.episodes.length, 1);
+  assert.equal(batchCalls, 0, 'getSeriesBatch must not be used');
+});
+
+test('episode list paginates until has_more is false', async t => {
+  let pageCalls = 0;
+  useClient(t, {
+    resetDevice: async () => {},
+    getSeries: async () => seriesDetail('7799000000000003', '分页测试', 2),
+    listEpisodes: async (sid, opts) => {
+      pageCalls++;
+      return opts?.cursor
+        ? episodePage(sid, 2, 1)
+        : episodePage(sid, 1, 1, true, 'next-page');
+    },
+  });
+  const result = await openhongguoSource.fetchOpenhongguoEpisodeList('7799000000000003');
+  assert.equal(result.episodes.length, 2);
+  assert.equal(pageCalls, 2, 'should follow cursor for all pages');
+});
+
+test('episode list retries once with a fresh device on ANONYMOUS_LIMITED', async t => {
+  let calls = 0;
+  let resets = 0;
+  useClient(t, {
+    resetDevice: async () => { resets++; },
+    getSeries: async () => seriesDetail('7799000000000002', '换设备重试测试', 1),
+    listEpisodes: async () => {
+      calls++;
+      if (calls === 1) throw sdkError('ANONYMOUS_LIMITED');
+      return episodePage('7799000000000002', 1, 1);
+    },
+  });
+  const result = await openhongguoSource.fetchOpenhongguoEpisodeList('7799000000000002');
+  assert.equal(result.source, 'openhongguo');
+  assert.equal(result.episodes.length, 1);
+  assert.equal(calls, 2, 'should retry after device reset');
+  assert.equal(resets, 1, 'should reset the anonymous device once');
+});
+
+test('episode list still throws ANONYMOUS_LIMITED when retry also returns empty', async t => {
+  let resets = 0;
+  useClient(t, {
+    resetDevice: async () => { resets++; },
+    getSeries: async () => seriesDetail('7799000000000004', '重试仍失败', 1),
+    listEpisodes: async () => { throw sdkError('ANONYMOUS_LIMITED'); },
+  });
+  await assert.rejects(
+    openhongguoSource.fetchOpenhongguoEpisodeList('7799000000000004'),
+    { code: 'ANONYMOUS_LIMITED' }
+  );
+  assert.equal(resets, 1, 'should reset exactly once, not loop');
+});

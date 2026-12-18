@@ -145,6 +145,7 @@ const app = createApp({
     let currentSeasonsRequest = 0;
     const showAppMenu = ref(false);
     const currentDeviceId = ref('');
+    const isResettingDevice = ref(false);
     const danmakuEnabled = ref(true);
     const showDanmakuSettings = ref(false);
     const danmakuLayer = ref(null);
@@ -474,6 +475,32 @@ const app = createApp({
           currentDeviceId.value = data.device_id;
         }
       } catch (_) {}
+    }
+
+    // 手动更换匿名设备：注册一个全新的设备身份，用于设备鉴权受限/被限流时自助恢复。
+    async function resetDevice() {
+      showAppMenu.value = false;
+      if (isResettingDevice.value) return;
+      isResettingDevice.value = true;
+      notify('正在注册并生成新设备信息...');
+      try {
+        const response = await fetch('/api/device/reset', { method: 'POST' });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data?.success || !data?.device?.device_id) {
+          throw new Error(data?.error || '更换设备信息失败，请稍后重试');
+        }
+        currentDeviceId.value = data.device.device_id;
+        notify(`已更换设备信息：${data.device.device_id}`);
+        reportClientLog('INFO', `用户通过菜单手动更换设备信息: ${data.device.device_id}`);
+        // 若正处于剧场且当前剧集加载失败，换设备后自动重试当前剧集
+        if (viewMode.value === 'theater' && videoErrorMessage.value && lastRequestedDrama) {
+          openTheater(lastRequestedDrama);
+        }
+      } catch (err) {
+        notify('更换设备信息失败：' + (err.message || '请稍后重试'));
+      } finally {
+        isResettingDevice.value = false;
+      }
     }
 
     function openAboutModal() {
@@ -1537,7 +1564,7 @@ const app = createApp({
         console.error('打开剧场失败:', err);
         loadingSeries.value = false;
         isBuffering.value = false;
-        videoErrorMessage.value = '加载剧集失败：' + (err.message || '请稍后重试');
+        videoErrorMessage.value = '加载剧集失败：' + (err.message || '请稍后重试') + '；若反复失败，可通过右上角菜单「更换设备信息」手动刷新设备后重试';
         notify('加载剧集失败: ' + err.message);
       }
     }
@@ -1906,7 +1933,11 @@ const app = createApp({
                 } catch (_) { bytevc2Fallback(); return; }
                 video.play().catch(() => {});
               } else if (errData?.code === 'EMPTY_RESPONSE' || /返回空响应/.test(errData?.error || '')) {
-                videoErrorMessage.value = '上游接口返回空响应，可能是当前设备鉴权受限；请稍后重试或切换网络';
+                videoErrorMessage.value = '上游接口返回空响应，可能是当前设备鉴权受限；请稍后重试，或通过右上角菜单「更换设备信息」手动刷新设备后重试';
+              } else if (errData?.code === 'RATE_LIMIT_COOLDOWN' || /风控冷却/.test(errData?.error || '')) {
+                // 上游限流是按设备/通道维度的 60s 窗口，换设备或反复切集会制造新请求、延长限流。
+                // 提示用户等待自动恢复，而不是诱导其狂点重试。
+                videoErrorMessage.value = '上游风控冷却中，约 1 分钟后自动恢复；请稍候，期间不必反复换设备或切换分集';
               } else if (errData?.code === 'DEVICE_REGISTRATION_FAILED' || /匿名播放设备注册失败|ERR_NETWORK/i.test(errData?.error || '')) {
                 videoErrorMessage.value = '播放设备注册受阻（ERR_NETWORK）；请检查网络连接、代理软件（Clash/去广告规则）或 DNS 设置';
                 reportClientLog('WARN', '播放器源探测提示: 设备注册受阻（ERR_NETWORK），已展示网络/代理排查指引');
@@ -2527,7 +2558,9 @@ const app = createApp({
       openLogDir,
       openLogFile,
       openGithubRepo,
-      currentDeviceId
+      currentDeviceId,
+      resetDevice,
+      isResettingDevice
     };
   }
 });

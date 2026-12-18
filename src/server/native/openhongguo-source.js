@@ -77,9 +77,11 @@ async function getClient() {
 }
 
 // 重置匿名设备（上游设备被拒时调用，与 App 通道的 /api/device/reset 语义一致）。
+// 换设备后立即清除 ANONYMOUS_LIMITED 冷却，让新设备可以马上重试，不必干等 60 秒。
 async function resetDevice() {
   const client = await getClient();
   await resetDeviceOnce(client);
+  anonymousLimitedUntil = 0;
 }
 
 const H264_CODECS = ['h264', 'avc', 'avc1'];
@@ -283,20 +285,50 @@ async function fetchOpenhongguoEpisodeList(seriesId) {
   logger.info('Openhongguo', `获取分集列表: seriesId=${sid}`);
 
   const client = await getClient();
+
+  // SDK 的 getSeriesBatch 接口当前对所有剧集都返回 ANONYMOUS_LIMITED（空响应），
+  // 但 getSeries / listEpisodes 正常。改用这两个接口组合取详情与全部分集，
+  // 并按 cursor 翻页直到取完，避免只拿到第一页。
+  const loadDetails = async () => {
+    if (typeof client.getSeries === 'function' && typeof client.listEpisodes === 'function') {
+      const series = await client.getSeries(sid);
+      if (String(series?.id || '') !== sid) {
+        throw Object.assign(new Error('openhongguo 未返回该剧详情'), { code: 'INVALID_RESPONSE' });
+      }
+      const rows = [];
+      let cursor = '';
+      for (;;) {
+        const page = await client.listEpisodes(sid, cursor ? { pageSize: 100, cursor } : { pageSize: 100 });
+        if (Array.isArray(page?.items)) rows.push(...page.items);
+        if (!page?.has_more || !page?.cursor || page.cursor === cursor) break;
+        cursor = page.cursor;
+        if (rows.length > 5000) break; // 防止异常分页导致死循环
+      }
+      return { series, rows };
+    }
+    // 兼容旧版 SDK / 测试 mock：退回批量接口
+    const details = await client.getSeriesBatch([sid]);
+    const detail = Array.isArray(details) ? details[0] : null;
+    return { series: detail?.series, rows: Array.isArray(detail?.episodes) ? detail.episodes : [] };
+  };
+
   let details;
   try {
-    details = await client.getSeriesBatch([sid]);
+    details = await loadDetails();
   } catch (error) {
-    if (error?.code === 'DEVICE_REJECTED' && typeof client.resetDevice === 'function') {
+    // 分集列表也走匿名设备：设备被拒(DEVICE_REJECTED)或匿名被限流返回空(ANONYMOUS_LIMITED)
+    // 都换一台设备重试一次，否则换设备入口对分集加载失败完全无效。
+    const deviceIssue = error?.code === 'DEVICE_REJECTED' || error?.code === 'ANONYMOUS_LIMITED';
+    if (deviceIssue && typeof client.resetDevice === 'function') {
+      logger.warn('Openhongguo', `分集列表遇 ${error.code}，重置匿名设备后重试: seriesId=${sid}`);
       await resetDeviceOnce(client);
-      details = await client.getSeriesBatch([sid]);
+      anonymousLimitedUntil = 0;
+      details = await loadDetails();
     } else {
       throw error;
     }
   }
-  const detail = Array.isArray(details) ? details[0] : null;
-  const series = detail?.series;
-  const rows = Array.isArray(detail?.episodes) ? detail.episodes : [];
+  const { series, rows } = details;
   if (String(series?.id || '') !== sid || !rows.length) {
     throw Object.assign(new Error('openhongguo 未返回完整分集'), { code: 'INVALID_RESPONSE' });
   }

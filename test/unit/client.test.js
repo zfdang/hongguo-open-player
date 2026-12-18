@@ -1063,7 +1063,22 @@ test('onVideoError guides user to regenerate device ID when upstream returns EMP
   state.videoEl.value = { error: { code: 4, message: 'Format error' } };
   await state.onVideoError();
   assert.match(state.videoErrorMessage.value, /返回空响应/);
-  assert.match(state.videoErrorMessage.value, /稍后重试或切换网络/);
+  assert.match(state.videoErrorMessage.value, /右上角菜单「更换设备信息」手动刷新设备后重试/);
+});
+
+test('onVideoError tells user to wait out RATE_LIMIT_COOLDOWN instead of retrying', async () => {
+  const state = client(async url => url.startsWith('/api/stream/')
+    ? { ok: false, status: 503, json: async () => ({ code: 'RATE_LIMIT_COOLDOWN', error: '上游风控冷却中，稍后自动恢复' }) }
+    : response({}));
+  state.activeSeries.value = { series_id: '1', series_title: '测试短剧' };
+  state.activeEpisodes.value = [{ vid: '123', vid_index: 1 }];
+  state.activeEpisodeIndex.value = 1;
+  state.videoEl.value = { error: { code: 4, message: 'Format error' } };
+  await state.onVideoError();
+  assert.match(state.videoErrorMessage.value, /风控冷却中/);
+  assert.match(state.videoErrorMessage.value, /约 1 分钟后自动恢复/);
+  assert.match(state.videoErrorMessage.value, /不必反复换设备或切换分集/);
+  assert.doesNotMatch(state.videoErrorMessage.value, /请检查网络或重试切换分集/);
 });
 
 test('ByteVC2 progressive playback starts on detection and stops on switching episodes', async () => {
@@ -1997,6 +2012,7 @@ test('openTheater enters theater immediately with preliminary metadata and suppo
   assert.equal(state.loadingSeries.value, false);
   assert.equal(state.isBuffering.value, false);
   assert.match(state.videoErrorMessage.value, /加载剧集失败：剧集加载超时/);
+  assert.match(state.videoErrorMessage.value, /右上角菜单「更换设备信息」手动刷新设备后重试/);
 
   // Retrying before episodes exist re-invokes openTheater for the same drama
   const retried = state.retryCurrentEpisode();
@@ -2018,4 +2034,33 @@ test('openTheater enters theater immediately with preliminary metadata and suppo
   assert.match(html, /:src="currentStreamUrl \|\| undefined"/);
   assert.match(html, /正在加载剧集信息\.\.\./);
   assert.match(html, /sidebar-episodes-loading/);
+});
+
+test('menu exposes only resetDevice action', async () => {
+  const state = client(async () => response({}));
+  assert.equal(typeof state.resetDevice, 'function');
+  assert.equal(state.refreshDevice, undefined);
+  const html = fs.readFileSync(require.resolve('../../src/client/index.html'), 'utf8');
+  assert.match(html, /@click="resetDevice"/);
+  assert.match(html, /更换设备信息/);
+  assert.doesNotMatch(html, /@click="refreshDevice"/);
+  assert.doesNotMatch(html, /刷新设备信息/);
+});
+
+test('resetDevice registers a new identity', async () => {
+  const calls = [];
+  const state = client(async (url, options) => {
+    calls.push({ url, options });
+    if (url === '/api/device/reset') {
+      return response({ success: true, device: { device_id: '222', iid: '333' } });
+    }
+    return response({});
+  });
+  state.showAppMenu.value = true;
+  await state.resetDevice();
+  assert.equal(calls[0].url, '/api/device/reset');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(state.currentDeviceId.value, '222');
+  assert.equal(state.showAppMenu.value, false);
+  assert.equal(state.isResettingDevice.value, false);
 });

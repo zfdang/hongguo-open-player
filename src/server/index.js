@@ -148,10 +148,23 @@ app.post('/api/device/reset', async (_req, res) => {
     const { getPlaybackDevice } = require('./native/playback-device');
     const { requestJson } = require('./native/app-source');
     const danmakuService = require('./native/danmaku');
+    const openhongguoSource = require('./native/openhongguo-source');
     logger.info('Device', '收到用户主动更换设备指令，开始注册全新的独立匿名设备...');
     const newDevice = await getPlaybackDevice.rotateDevice(requestJson);
     danmakuService.resetDanmakuCache();
-    logger.info('Device', `新设备生成成功: device_id=${newDevice.device_id}, iid=${newDevice.iid}`);
+    logger.info('Device', `App 通道新设备生成成功: device_id=${newDevice.device_id}, iid=${newDevice.iid}`);
+
+    // 分集列表/取址走的是 openhongguo SDK 自己维护的匿名设备档案，与 App 通道设备不是同一套。
+    // 必须一并重置，否则「更换设备信息」对 ANONYMOUS_LIMITED 类的分集加载失败完全无效。
+    let openhongguoReset = true;
+    try {
+      await openhongguoSource.resetDevice();
+      logger.info('Device', 'openhongguo 匿名设备已同步重置');
+    } catch (resetErr) {
+      openhongguoReset = false;
+      logger.warn('Device', `openhongguo 匿名设备重置失败（不影响 App 设备更换）: ${resetErr.message}`);
+    }
+
     res.set('Cache-Control', 'no-store');
     res.json({
       success: true,
@@ -159,7 +172,8 @@ app.post('/api/device/reset', async (_req, res) => {
         device_id: newDevice.device_id,
         iid: newDevice.iid,
         created_at: newDevice.created_at
-      }
+      },
+      openhongguo_reset: openhongguoReset
     });
   } catch (err) {
     sendApiError(res, err);
