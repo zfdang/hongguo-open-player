@@ -52,6 +52,7 @@ async function buildWindow() {
     backgroundColor: '#0f1015',
     autoHideMenuBar: !isMac, // Windows 下默认隐藏传统菜单栏，保持纯粹现代深色观影质感 (按 Alt 唤出)
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
       webSecurity: true,
@@ -79,6 +80,12 @@ async function buildWindow() {
   const window = new BrowserWindow(windowOptions);
   mainWindow = window;
   const appUrl = `http://127.0.0.1:${port}`;
+  window.webContents.ipc.handle('save-frame-burst', (event, episode, frames) => {
+    if (event.senderFrame !== window.webContents.mainFrame || new URL(event.senderFrame.url).origin !== appUrl) {
+      throw new Error('仅允许本地播放器保存截图');
+    }
+    return require('./frame-burst').saveFrameBurst(app.getPath('pictures'), episode, frames);
+  });
   window.once('ready-to-show', () => window.show());
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url).catch(console.error);

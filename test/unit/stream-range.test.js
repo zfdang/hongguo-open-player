@@ -7,12 +7,15 @@ test('progressive ByteVC2 streams fragments and reuses completed conversions', a
   const appSource = require('../../src/server/native/app-source');
   const original = appSource.fetchAppPlayUrl;
   let conversions = 0;
+  let resume;
+  const paused = new Promise(resolve => { resume = resolve; });
   const key = '0123456789abcdef0123456789abcdef';
   const service = new StreamService({ progressiveTranscode: async function* (input, actualKey) {
     conversions++;
     assert.equal(input.toString(), 'encrypted');
     assert.equal(actualKey.toString('hex'), key);
     yield Buffer.from('first');
+    if (conversions === 1) await paused;
     yield Buffer.from('second');
   } });
   appSource.fetchAppPlayUrl = async () => ({ codec: 'bytevc2', duration: 46, url: 'https://example.com/video', contentKey: key });
@@ -28,13 +31,21 @@ test('progressive ByteVC2 streams fragments and reuses completed conversions', a
     assert.equal(response.status, 409);
     assert.deepEqual(await response.json(), { code: 'BYTEVC2_PROGRESSIVE', duration: 46 });
     response = await fetch(`${base}?mse=stream`);
+    const snapshot = () => fetch(`${base}?mse=stream&frames=1`, { headers: { Range: 'bytes=1-' } });
+    const partial = await snapshot();
+    assert.equal(partial.status, 206);
+    assert.equal(await partial.text(), 'irst');
+    resume();
     assert.equal(await response.text(), 'firstsecond');
+    assert.equal(await (await snapshot()).text(), 'irstsecond');
+    assert.equal(service.activeFragments.size, 0);
     response = await fetch(`${base}?mse=1`);
     assert.equal((await response.json()).duration, 46);
     response = await fetch(`${base}?mse=stream`);
     assert.equal(await response.text(), 'firstsecond');
     assert.equal(conversions, 1);
   } finally {
+    resume();
     service.shutdown();
     appSource.fetchAppPlayUrl = original;
     await new Promise(resolve => server.close(resolve));

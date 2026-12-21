@@ -60,6 +60,7 @@
 * **📱 沉浸式影院视效**：智能画幅自适应（横屏 16:9 / 竖屏 9:16 均按最大视口等比铺满），支持一键全屏、双击全屏、铺满模式与选集侧栏收展；
 * **⌨️ 快捷键对齐移动端**：
   * `空格` / `K`：播放 / 暂停
+  * `P`：桌面版播放或暂停时连拍，保存当前帧和前后各 5 帧（最多 11 张原分辨率 JPG），不含播放图标、控件和弹幕。Windows 和 macOS 均保存到系统「图片」目录下的 `hongguo` 文件夹，按文件名排序即可逐帧挑选。片头、片尾或相邻帧不可用时只保存实际截到的画面。
   * `↑` / `PageUp`：上一集
   * `↓` / `PageDown`：下一集
   * `←`：快退 5 秒（连续按可累加，不受 seek 尚未完成影响）
@@ -123,6 +124,7 @@ xattr -dr com.apple.quarantine "/Applications/红果开源播放器.app"
 * [`librempeg/librempeg`](https://github.com/librempeg/librempeg)：提供了 ByteVC2 解码支持，是上述解码补丁的上游来源。
 
 ### 🖥️ 客户端产品与交互设计参考
+* [`Mediabunny`](https://github.com/Vanilagy/mediabunny)（MPL-2.0）用于读取视频帧时间戳和解码连拍画面。
 * [`yangbin1322/hongguo-player`](https://github.com/yangbin1322/hongguo-player)：原第三方 macOS 客户端，提供了 9:16 沉浸式竖屏观影体验与原型交互参考。
 
 ### ☁️ 云端长任务与交付链路参考

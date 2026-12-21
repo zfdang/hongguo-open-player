@@ -307,6 +307,7 @@
       <div v-if="viewMode === 'theater'" class="theater-view">
         <!-- 播放器主体 (竖屏 9:16) -->
         <div class="player-container" :class="{ 'is-fullscreen': isFullscreen, 'controls-hidden': isControlsHidden }" tabindex="-1" @pointermove="resetControlsTimer" @mousemove="resetControlsTimer" @click="resetControlsTimer">
+          <div v-if="isFullscreen && toastText" class="app-toast" role="status">{{ toastText }}</div>
           <div class="player-header">
             <button class="back-btn" @click="closeTheater"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12.5 4.5 7 10l5.5 5.5"/><path d="M7.5 10H17"/></svg><span>退出播放</span></button>
             <div class="now-playing-info">
@@ -906,6 +907,10 @@
               <div class="keys"><kbd>空格</kbd> <span class="key-or">/</span> <kbd>K</kbd></div>
               <div class="desc">播放 / 暂停视频</div>
             </div>
+            <div v-if="canSaveFrames" class="shortcut-item">
+              <div class="keys"><kbd>P</kbd></div>
+              <div class="desc">连拍当前帧和前后各 5 帧，保存到「图片/hongguo」</div>
+            </div>
             <div class="shortcut-item">
               <div class="keys"><kbd>↑</kbd> <span class="key-or">/</span> <kbd>PageUp</kbd></div>
               <div class="desc">切换至上一集</div>
@@ -1001,13 +1006,14 @@
       </div>
     </div>
 
-    <div v-if="toastText" class="app-toast" role="status" aria-live="polite">{{ toastText }}</div>
+    <div v-if="!isFullscreen && toastText" class="app-toast" role="status" aria-live="polite">{{ toastText }}</div>
   </div>
 
   <!-- 引入本地 Vue 3 -->
   <script src="/js/vue.global.prod.js"></script>
   <script src="/js/danmaku.dom.js"></script>
   <script src="/js/bytevc2-stream.js"></script>
+  <script src="/js/frame-burst.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

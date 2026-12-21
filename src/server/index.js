@@ -75,6 +75,9 @@ app.use(express.json({ limit: '64kb' }));
 // 静态前端资源目录
 const clientDir = path.join(__dirname, '../client');
 app.use(express.static(clientDir));
+app.get('/js/mediabunny.mjs', (_req, res) => {
+  res.sendFile(path.join(path.dirname(require.resolve('mediabunny')), 'mediabunny.min.mjs'));
+});
 
 function sendApiError(res, error) {
   const status = error.status >= 400 && error.status < 600 ? error.status : 500;

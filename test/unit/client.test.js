@@ -2064,3 +2064,48 @@ test('resetDevice registers a new identity', async () => {
   assert.equal(state.showAppMenu.value, false);
   assert.equal(state.isResettingDevice.value, false);
 });
+
+test('P captures once per press in the desktop theater and leaves playback alone', async () => {
+  const listeners = {};
+  const saved = [];
+  const video = { currentSrc: '/api/stream/2', videoWidth: 720, videoHeight: 1280, readyState: 3, currentTime: 12, paused: true };
+  const state = client(async () => response([]), {
+    window: {
+      addEventListener(name, fn) { listeners[name] = fn; },
+      async captureFrameBurst(el, url) {
+        assert.equal(el, video);
+        assert.equal(url, video.currentSrc);
+        return Array(11).fill({});
+      },
+      async saveFrameBurst(episode, frames) { saved.push(episode); return frames.length; }
+    }
+  });
+  state.mountForTest();
+  state.videoEl.value = video;
+  const press = (options = {}) => listeners.keydown({ key: 'p', preventDefault() {}, ...options });
+  press();
+  state.viewMode.value = 'theater';
+  for (const flag of ['repeat', 'isComposing', 'metaKey', 'ctrlKey', 'shiftKey', 'altKey']) press({ [flag]: true });
+  press({ target: { tagName: 'INPUT', type: 'text' } });
+  state.showShortcutsModal.value = true;
+  press();
+  state.showShortcutsModal.value = false;
+  video.seeking = true;
+  press();
+  assert.match(state.toastText.value, /尚未就绪/);
+  video.seeking = false;
+  state.activeEpisodeIndex.value = 2;
+  press();
+  press();
+  state.activeEpisodeIndex.value = 3;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, [2]);
+  assert.match(state.toastText.value, /11 张.*图片\/hongguo/);
+  assert.equal(video.currentTime, 12);
+  assert.equal(video.paused, true);
+  video.paused = false;
+  press({ key: 'P' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, [2, 3]);
+  assert.equal(video.paused, false);
+});

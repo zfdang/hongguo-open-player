@@ -2256,6 +2256,34 @@ const app = createApp({
       return false;
     }
 
+    const canSaveFrames = typeof window.saveFrameBurst === 'function';
+    let capturing = false;
+    async function captureFrames() {
+      if (capturing) return;
+      const video = videoEl.value;
+      if (!video?.videoWidth || !video.videoHeight || video.readyState < 2 || video.seeking) {
+        notify('画面尚未就绪，请稍后再试');
+        return;
+      }
+      const episode = activeEpisodeIndex.value;
+      // MediaSource 的 blob URL 不能重复读取，改用对应的分片 MP4 地址。
+      const url = bytevc2Session
+        ? currentStreamUrl.value.replace(/([?&])mse=1(?=&|$)/, '$1mse=stream')
+        : video.currentSrc;
+      capturing = true;
+      try {
+        notify('正在连拍…');
+        const frames = await window.captureFrameBurst(video, url);
+        const count = await window.saveFrameBurst(episode, frames);
+        notify(`已保存 ${count} 张到「图片/hongguo」`);
+      } catch (error) {
+        console.error('连拍失败', error);
+        notify('连拍失败，请检查图片目录权限和磁盘空间');
+      } finally {
+        capturing = false;
+      }
+    }
+
     function handleKeyDown(e) {
       if (isTextEditingTarget(e.target)) return;
       if (e.target?.tagName === 'SELECT') return;
@@ -2295,6 +2323,14 @@ const app = createApp({
       }
 
       if (viewMode.value === 'theater') {
+        if (canSaveFrames && e.key?.toLowerCase() === 'p') {
+          if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || e.repeat ||
+              showAppMenu.value || showShortcutsModal.value || showAboutModal.value ||
+              showDramaDetailModal.value || showSeasonsModal.value || activeActor.value) return;
+          e.preventDefault();
+          captureFrames();
+          return;
+        }
         resetControlsTimer();
         const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar' || e.key?.toLowerCase() === 'k';
         if (isSpace) {
@@ -2429,7 +2465,7 @@ const app = createApp({
 
     return {
       savePreferences, danmakuEnabled, showDanmakuSettings, danmakuRows, danmakuOpacity, danmakuSpeed, danmakuLikesPriority, toggleLikesPriority, prioritizeDanmakuItems, estimateDanmakuWidth, calculateRequiredGap, danmakuStatus, danmakuLayer, danmakuColor, toggleDanmaku, loadDanmaku,
-      toastText, osdMessage, sidebarOpen, isScrubbing, previewTime, previewPercent, showPreview,
+      toastText, osdMessage, canSaveFrames, sidebarOpen, isScrubbing, previewTime, previewPercent, showPreview,
       isFullscreen, isControlsHidden, resetControlsTimer, clearControlsTimer, setControlsHidden, handleWindowMouseMove,
       previewSeek, seekFromSlider, startScrubbing, finishScrubbing,
       viewMode,

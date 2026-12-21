@@ -11,7 +11,16 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`desktop lifecycle and
   const windows = [];
   class Window extends EventEmitter {
     static getAllWindows() { return windows.filter(w => !w.closed); }
-    constructor(options) { super(); this.options = options; this.webContents = new EventEmitter(); this.webContents.reload = () => { this.reloads = (this.reloads || 0) + 1; }; this.webContents.setWindowOpenHandler = handler => { this.open = handler; }; windows.push(this); }
+    constructor(options) {
+      super();
+      this.options = options;
+      this.webContents = new EventEmitter();
+      this.webContents.mainFrame = { url: 'http://127.0.0.1:8899/' };
+      this.webContents.ipc = { handle: (name, fn) => { this[name] = fn; } };
+      this.webContents.reload = () => { this.reloads = (this.reloads || 0) + 1; };
+      this.webContents.setWindowOpenHandler = handler => { this.open = handler; };
+      windows.push(this);
+    }
     async loadURL() { this.emit('ready-to-show'); }
     show() { this.shown = true; }
     focus() {}
@@ -19,7 +28,7 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`desktop lifecycle and
   let starts = 0;
   let lastMenuTemplate = [];
   let openedUrl = null;
-  const context = { console, process: { platform, env: {} }, __dirname: '/repo/src/electron',
+  const context = { console, URL, process: { platform, env: {} }, __dirname: '/repo/src/electron',
     require(name) {
       if (name === 'electron') return { app, BrowserWindow: Window,
         Menu: { buildFromTemplate(tmpl) { lastMenuTemplate = tmpl; return tmpl; }, setApplicationMenu() {} },
@@ -27,11 +36,20 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`desktop lifecycle and
         dialog: { showErrorBox() {}, showMessageBox: async () => ({ response: 0 }) } };
       if (name === '../server/index.js') return { startServer: async () => { starts++; return { server: { close() {} }, port: 8899 }; } };
       if (name === '../server/services/logger') return require('../../src/server/services/logger');
+      if (name === './frame-burst') return { saveFrameBurst: (pictures, episode, frames) => ({ pictures, episode, frames }) };
       return require(name);
     } };
   vm.runInNewContext(fs.readFileSync(require.resolve('../../src/electron/main.js'), 'utf8'), context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(windows[0].shown, true);
+  assert.match(windows[0].options.webPreferences.preload, /preload\.js$/);
+  const save = windows[0]['save-frame-burst'];
+  const senderFrame = windows[0].webContents.mainFrame;
+  app.getPath = key => key === 'pictures' ? 'system-pictures' : '/tmp/player-user';
+  assert.deepEqual(save({ senderFrame }, 2, []), { pictures: 'system-pictures', episode: 2, frames: [] });
+  assert.throws(() => save({ senderFrame: { ...senderFrame } }), /本地播放器/);
+  senderFrame.url = 'https://elsewhere.example';
+  assert.throws(() => save({ senderFrame }), /本地播放器/);
   windows[0].webContents.emit('render-process-gone', {}, { reason: 'crashed' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(windows[0].reloads, 1);

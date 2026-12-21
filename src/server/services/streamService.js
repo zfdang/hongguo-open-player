@@ -25,6 +25,7 @@ class StreamService {
     // 内存 LRU 缓存：vid -> { buffer, size, timestamp }
     this.cache = new Map();
     this.fragmentCache = new Map();
+    this.activeFragments = new Map();
     this.maxCacheBytes = 128 * 1024 * 1024;
     this.maxCacheCount = 15; // 保持最近播放的 15 集，约 100MB 内存占用
     // 正在下载解密中的 Promise 映射，避免并发 Range 请求重复下载
@@ -334,6 +335,7 @@ class StreamService {
     for (const controller of this.streamControllers) controller.abort(new Error('Player stopped'));
     this.cache.clear();
     this.fragmentCache.clear();
+    this.activeFragments.clear();
     this.plans.clear();
     this.consumedRefreshes.clear();
   }
@@ -532,6 +534,12 @@ class StreamService {
         return await this.handleBufferedStream(req, res, vid, allowHevc);
       }
       const cachedFragment = this.fragmentCache.get(planKey);
+      // 连拍可直接读取已转换的分片，包括尚在播放转换中的前缀，避免再次启动转码。
+      if (req.query?.mse === 'stream' && req.query.frames === '1') {
+        const chunks = this.activeFragments.get(planKey);
+        const snapshot = cachedFragment?.buffer || (chunks?.length && Buffer.concat(chunks));
+        if (snapshot) return await this.handleBufferedStream(req, res, vid, allowHevc, snapshot);
+      }
       if (cachedFragment && (req.query?.mse === '1' || req.query?.mse === 'stream')) {
         this.fragmentCache.delete(planKey);
         this.fragmentCache.set(planKey, cachedFragment);
@@ -563,18 +571,19 @@ class StreamService {
         const key = Buffer.isBuffer(rawKey) ? rawKey : Buffer.from(rawKey || '', 'hex');
         res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
         const service = this;
+        const chunks = [];
+        this.activeFragments.set(planKey, chunks);
         async function* collectFragments() {
           const started = Date.now();
           let size = 0;
-          let chunks = [];
           for await (const chunk of service.progressiveTranscode(buffer, key, controller.signal, plan.info.duration)) {
             if (!size) logger.info('StreamService', `[ByteVC2] 首批转换数据就绪: vid=${vid}, 耗时=${Date.now() - started}ms`);
             size += chunk.length;
-            if (chunks && size <= 64 * 1024 * 1024) chunks.push(chunk);
-            else chunks = null;
+            if (size <= 64 * 1024 * 1024) chunks.push(chunk);
+            else chunks.length = 0;
             yield chunk;
           }
-          if (chunks && !controller.signal.aborted) {
+          if (chunks.length && !controller.signal.aborted) {
             service.fragmentCache.set(planKey, { buffer: Buffer.concat(chunks, size), duration: plan.info.duration });
             while (service.fragmentCache.size > 2 || [...service.fragmentCache.values()].reduce((n, item) => n + item.buffer.length, 0) > 64 * 1024 * 1024) {
               service.fragmentCache.delete(service.fragmentCache.keys().next().value);
@@ -582,7 +591,11 @@ class StreamService {
           }
           logger.info('StreamService', `[ByteVC2] 分片转换完成: vid=${vid}, 输出=${size} 字节, 耗时=${Date.now() - started}ms`);
         }
-        await pipeline(Readable.from(collectFragments(), { objectMode: false }), res);
+        try {
+          await pipeline(Readable.from(collectFragments(), { objectMode: false }), res);
+        } finally {
+          if (this.activeFragments.get(planKey) === chunks) this.activeFragments.delete(planKey);
+        }
         return;
       }
       const total = plan.size;
@@ -642,14 +655,14 @@ class StreamService {
     }
   }
 
-  async handleBufferedStream(req, res, vid, allowHevc = req.query?.hevc !== '0') {
+  async handleBufferedStream(req, res, vid, allowHevc = req.query?.hevc !== '0', snapshot) {
     try {
       const controller = new AbortController();
       const disconnected = () => { if (!res.writableEnded) controller.abort(new Error('Playback disconnected')); };
       res.once?.('close', disconnected);
       let buffer;
       try {
-        buffer = await this.getDecryptedBuffer(vid, req.query?.quality || 'auto', { signal: controller.signal, allowHevc });
+        buffer = snapshot || await this.getDecryptedBuffer(vid, req.query?.quality || 'auto', { signal: controller.signal, allowHevc });
       } finally {
         res.removeListener?.('close', disconnected);
       }
