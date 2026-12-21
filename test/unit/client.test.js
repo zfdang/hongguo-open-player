@@ -1555,6 +1555,111 @@ test('parseSeasonInfo correctly parses Chinese, Arabic numbers, suffixes and bra
   assert.equal(pAsciiColon.seasonNum, 4);
 });
 
+test('parseSeasonInfo extracts prefix, mid-title, and variant season markers without false positives', () => {
+  const state = client(async () => response({}));
+
+  const explicitCases = [
+    // Prefix formats
+    ['第二季燃春续昼', '燃春续昼', 2],
+    ['第2季燃春续昼', '燃春续昼', 2],
+    ['第二季：燃春续昼', '燃春续昼', 2],
+    ['【第2季】燃春续昼', '燃春续昼', 2],
+    ['第二季《燃春续昼》', '燃春续昼', 2],
+    ['Season 2 燃春续昼', '燃春续昼', 2],
+    ['S2：燃春续昼', '燃春续昼', 2],
+    ['2季燃春续昼', '燃春续昼', 2],
+    ['【二季】燃春续昼', '燃春续昼', 2],
+    ['第二季爱在四季', '爱在四季', 2],
+    // Mid-title formats
+    ['燃春续昼第二季：破晓', '燃春续昼', 2],
+    ['燃春续昼（第2季）之重逢', '燃春续昼', 2],
+    ['【独播】第二季燃春续昼', '燃春续昼', 2],
+    ['燃春续昼2：破晓', '燃春续昼', 2],
+    // Additional suffix formats
+    ['燃春续昼之第二季', '燃春续昼', 2],
+    ['燃春续昼（二）', '燃春续昼', 2],
+    ['燃春续昼[2]', '燃春续昼', 2],
+    ['燃春续昼Ⅱ', '燃春续昼', 2],
+    ['燃春续昼2', '燃春续昼', 2]
+  ];
+
+  for (const [title, expectedBase, expectedNum] of explicitCases) {
+    const parsed = state.parseSeasonInfo(title);
+    assert.equal(parsed.baseTitle, expectedBase, `baseTitle mismatch for "${title}"`);
+    assert.equal(parsed.seasonNum, expectedNum, `seasonNum mismatch for "${title}"`);
+    assert.equal(parsed.seasonLabel, `第${expectedNum}季`, `seasonLabel mismatch for "${title}"`);
+    assert.equal(parsed.isExplicit, true, `isExplicit mismatch for "${title}"`);
+  }
+
+  const falsePositiveCases = [
+    '四季如春',
+    '第一部队',
+    '第二季度财报',
+    '走过四季的你',
+    '重回1990',
+    '重回80',
+    '重返18',
+    '燃春续昼（2024）',
+    'S20Ultra'
+  ];
+
+  for (const title of falsePositiveCases) {
+    const parsed = state.parseSeasonInfo(title);
+    assert.equal(parsed.baseTitle, title, `should preserve full title for "${title}"`);
+    assert.equal(parsed.seasonNum, 1, `should stay season 1 for "${title}"`);
+    assert.equal(parsed.isExplicit, false, `should not be explicit for "${title}"`);
+  }
+
+  const onlySeason = state.parseSeasonInfo('第一季');
+  assert.equal(onlySeason.baseTitle, '第一季');
+  assert.equal(onlySeason.seasonNum, 1);
+  assert.equal(onlySeason.isExplicit, false);
+});
+
+test('fetchRelatedSeasons links prefix, suffix, and mid-title seasons together', async () => {
+  const searchKeywords = [];
+  const searchResults = [
+    { series_id: 's3', series_title: '第3季燃春续昼', episode_count: 70 },
+    { series_id: 's1', series_title: '燃春续昼', episode_count: 60 },
+    { series_id: 's4', series_title: '燃春续昼第四季：破晓', episode_count: 80 },
+    { series_id: 's2', series_title: '第二季燃春续昼', episode_count: 65 },
+    { series_id: 'other', series_title: '无关的短剧', episode_count: 50 }
+  ];
+
+  const makeState = () => client(async (url) => {
+    if (url.startsWith('/api/search?')) {
+      const kw = new URL(url, 'http://localhost').searchParams.get('keyword');
+      searchKeywords.push(kw);
+      return response({ results: searchResults, hasMore: false });
+    }
+    return response({});
+  });
+
+  // Start from prefix-season title 第二季燃春续昼
+  const stateFromS2 = makeState();
+  await stateFromS2.fetchRelatedSeasons({ series_id: 's2', series_title: '第二季燃春续昼', episode_count: 65 });
+  assert.deepEqual(searchKeywords, ['燃春续昼']);
+  assert.equal(stateFromS2.seriesBaseTitle.value, '燃春续昼');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(stateFromS2.relatedSeasons.value.map(s => [s.series_id, s.seasonNum, s.seasonLabel, s.total]))),
+    [
+      ['s1', 1, '第1季', 60],
+      ['s2', 2, '第2季', 65],
+      ['s3', 3, '第3季', 70],
+      ['s4', 4, '第4季', 80]
+    ]
+  );
+
+  // Start from plain title 燃春续昼
+  const stateFromS1 = makeState();
+  await stateFromS1.fetchRelatedSeasons({ series_id: 's1', series_title: '燃春续昼', episode_count: 60 });
+  const s2Entry = stateFromS1.relatedSeasons.value.find(s => s.series_id === 's2');
+  assert.ok(s2Entry, 'should find 第二季燃春续昼 starting from 燃春续昼');
+  assert.equal(s2Entry.seasonNum, 2);
+  assert.equal(s2Entry.isExplicit, true);
+  assert.equal(s2Entry.total, 65);
+});
+
 test('fetchRelatedSeasons retrieves all seasons, deduplicates and sorts ascending 1 to N', async () => {
   const searchResultsPage1 = [
     { series_id: '10', series_title: '万妖图录传第十季', total: 80 },

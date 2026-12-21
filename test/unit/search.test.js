@@ -287,6 +287,31 @@ test('App search supports tab_type 29, alias_name title promotion, actor highlig
   assert.equal(promoted.results[0].series_title, '持械入宋：第一季');
   assert.equal(promoted.hasMore, true);
 
+  const prefixPromotedPayload = {
+    search_tabs: [{
+      tab_type: 29,
+      has_more: false,
+      data: [
+        {
+          video_data: [{ series_id: '7671966197985856537', title: '燃春续昼', episode_cnt: 65, content_type: 1004 }],
+          search_high_light: {
+            title: { text: '燃春续昼' },
+            alias_name: { text: '第二季燃春续昼' }
+          }
+        },
+        {
+          video_data: [{ series_id: '7671966197985856538', title: '山河版本', alias_name: '持械入宋前传', episode_cnt: 80, content_type: 1004 }]
+        }
+      ]
+    }]
+  };
+  const prefixPromoted = app.parseSearchPayload(prefixPromotedPayload, { page: 1, keyword: '燃春续昼' });
+  assert.equal(prefixPromoted.results.length, 1);
+  assert.equal(prefixPromoted.results[0].series_title, '第二季燃春续昼');
+  const unrelatedAlias = app.parseSearchPayload(prefixPromotedPayload, { page: 1, keyword: '持械入宋' });
+  assert.equal(unrelatedAlias.results.length, 1);
+  assert.equal(unrelatedAlias.results[0].series_title, '山河版本');
+
   const actorPayload = {
     search_tabs: [{
       tab_type: 29,

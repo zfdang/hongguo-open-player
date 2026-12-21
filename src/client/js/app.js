@@ -1230,59 +1230,212 @@ const app = createApp({
     }
 
     const CHINESE_NUMS = {
-      '零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
-      '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10
+      '零': 0, '〇': 0,
+      '一': 1, '壹': 1,
+      '二': 2, '两': 2, '兩': 2, '贰': 2, '貳': 2,
+      '三': 3, '叁': 3, '參': 3,
+      '四': 4, '肆': 4,
+      '五': 5, '伍': 5,
+      '六': 6, '陆': 6, '陸': 6,
+      '七': 7, '柒': 7,
+      '八': 8, '捌': 8,
+      '九': 9, '玖': 9,
+      '十': 10, '拾': 10
     };
+
+    const ROMAN_NUMS = {
+      'I': 1, 'II': 2, 'III': 3, 'IV': 4, 'V': 5,
+      'VI': 6, 'VII': 7, 'VIII': 8, 'IX': 9, 'X': 10
+    };
+
+    function isChineseTen(ch) {
+      return ch === '十' || ch === '拾';
+    }
 
     function parseChineseNumber(str) {
       if (!str) return null;
-      str = String(str).trim();
+      str = String(str).normalize('NFKC').trim();
+      if (!str) return null;
       if (/^\d+$/.test(str)) return parseInt(str, 10);
+      const upper = str.toUpperCase();
+      if (ROMAN_NUMS[upper] !== undefined) return ROMAN_NUMS[upper];
+      if (str === '一百' || str === '壹百') return 100;
       if (str.length === 1 && CHINESE_NUMS[str] !== undefined) return CHINESE_NUMS[str];
-      if (str === '十') return 10;
       if (str.length === 2) {
-        if (str[0] === '十' && CHINESE_NUMS[str[1]] !== undefined) return 10 + CHINESE_NUMS[str[1]];
-        if (CHINESE_NUMS[str[0]] !== undefined && str[1] === '十') return CHINESE_NUMS[str[0]] * 10;
+        if (isChineseTen(str[0])) {
+          const ones = CHINESE_NUMS[str[1]];
+          if (ones !== undefined && ones > 0 && ones < 10) return 10 + ones;
+          return null;
+        }
+        if (isChineseTen(str[1])) {
+          const tens = CHINESE_NUMS[str[0]];
+          if (tens !== undefined && tens > 0 && tens < 10) return tens * 10;
+          return null;
+        }
       }
-      if (str.length === 3 && CHINESE_NUMS[str[0]] !== undefined && str[1] === '十' && CHINESE_NUMS[str[2]] !== undefined) {
-        return CHINESE_NUMS[str[0]] * 10 + CHINESE_NUMS[str[2]];
+      if (str.length === 3 && isChineseTen(str[1])) {
+        const tens = CHINESE_NUMS[str[0]];
+        const ones = CHINESE_NUMS[str[2]];
+        if (tens !== undefined && tens > 0 && tens < 10 && ones !== undefined && ones > 0 && ones < 10) {
+          return tens * 10 + ones;
+        }
+        return null;
       }
       return null;
     }
 
-    const SEASON_PATTERNS = [
-      /[（(【\s]*第\s*([0-9零一二两三四五六七八九十]+)\s*(?:季|部|期|辑)[）)】\s]*$/i,
-      /[（(【\s]*([0-9零一二两三四五六七八九十]+)\s*(?:季|部|期|辑)[）)】\s]*$/i,
-      /[（(【\s]*(?:Season|S)\s*([0-9]+)[）)】\s]*$/i,
-      /[（(【]\s*([0-9]+)\s*[）)】]$/i
+    function cleanBaseTitle(raw) {
+      if (!raw || typeof raw !== 'string') return '';
+      let text = raw.trim();
+      if (text.startsWith('《') && text.endsWith('》') && !text.slice(1, -1).includes('》')) {
+        text = text.slice(1, -1).trim();
+      }
+      return text.replace(/^[\s:：·_—–\-~～、,，.。]+|[\s:：·_—–\-~～、,，.。]+$/g, '').trim();
+    }
+
+    const CN_NUM_CHARS = '0-9０-９零〇一二两兩三四五六七八九十百壹贰貳叁參肆伍陆陸柒捌玖拾';
+    const BRACKET_WRAPPER_RE = /^\s*[（(【\[［〔][^）)】\]］〕]+[）)】\]］〕]\s*$/;
+
+    const TIER1_SUFFIX_RE = new RegExp(`[（(【\\[［〔\\s:：·_—–\\-~～、之]*第\\s*([${CN_NUM_CHARS}]+)\\s*(?:季|部|期|辑)[）)】\\]］〕\\s]*$`, 'i');
+    const TIER1_PREFIX_BRACKET_RE = new RegExp(`^\\s*[（(【\\[［〔]\\s*第\\s*([${CN_NUM_CHARS}]+)\\s*(?:季|部|期|辑)\\s*[）)】\\]］〕][\\s:：·_—–\\-~～、之]*`, 'i');
+    const TIER1_PREFIX_RE = new RegExp(`^\\s*第\\s*([${CN_NUM_CHARS}]+)\\s*(?:季(?!度)|部(?![队长门落分署属下位件])|期(?![间末中初限望待刊货])|辑)[\\s:：·_—–\\-~～、之]*`, 'i');
+
+    const TIER2_SUFFIX_RE = /[（(【\[［〔\s:：·_—–\-]*(?<![a-zA-Z])(?:Season|S)\s*([0-9０-９]+)[）)】\]］〕\s]*$/i;
+    const TIER2_PREFIX_BRACKET_RE = /^\s*[（(【\[［〔]\s*(?:Season|S)\s*([0-9０-９]+)\s*[）)】\]］〕][\s:：·_—–\-~～、之]*/i;
+    const TIER2_PREFIX_RE = /^\s*(?:Season|S)\s*([0-9０-９]+)(?![a-zA-Z0-9０-９])[\s:：·_—–\-~～、之]*/i;
+
+    const TIER3_PATTERNS = [
+      new RegExp(`[（(【\\[［〔]\\s*第?\\s*([${CN_NUM_CHARS}]+)\\s*(?:季|部|期|辑)\\s*[）)】\\]］〕]`, 'i'),
+      /[（(【\[［〔]\s*(?:Season|S)\s*([0-9０-９]+)\s*[）)】\]］〕]/i,
+      new RegExp(`第\\s*([${CN_NUM_CHARS}]+)\\s*(?:季(?!度)|部(?![队长门落分署属下位件])|期(?![间末中初限望待刊货])|辑)`, 'i'),
+      /(?<![a-zA-Z])(?:Season|S)\s*([0-9０-９]+)(?![a-zA-Z0-9０-９])/i
     ];
+
+    const TIER4_SUFFIX_RE = new RegExp(`[（(【\\[［〔\\s:：·_—–\\-~～、]*([${CN_NUM_CHARS}]+)\\s*(?:季|部|期|辑)[）)】\\]］〕\\s]*$`, 'i');
+    const TIER4_PREFIX_BRACKET_RE = new RegExp(`^\\s*[（(【\\[［〔]\\s*([${CN_NUM_CHARS}]+)\\s*(?:季|部|期|辑)\\s*[）)】\\]］〕][\\s:：·_—–\\-~～、之]*`, 'i');
+    const TIER4_PREFIX_SEP_RE = new RegExp(`^\\s*([${CN_NUM_CHARS}]+)\\s*(?:季|部|期|辑)[\\s:：·_—–\\-~～、]+之?`, 'i');
+    const TIER4_PREFIX_ARABIC_RE = /^\s*([1-9１-９][0-9０-９]?)\s*季(?!度)[\s:：·_—–\-~～、之]*/;
+
+    const TIER5_BRACKET_RE = new RegExp(`[（(【\\[［〔]\\s*([${CN_NUM_CHARS}ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\\s*[）)】\\]］〕]\\s*$`);
+    const TIER5_UNICODE_ROMAN_RE = /[\s:：·_—–\-]*([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])\s*$/;
+    const TIER5_ASCII_ROMAN_RE = /(?<![a-zA-Z0-9])[\s:：·_—–\-]*(II|III|IV|VI|VII|VIII|IX)\s*$/;
+    const TIER5_BARE_DIGIT_RE = /(?<![a-zA-Z0-9０-９.。])[\s:：·_—–\-]*([1-9１-９])\s*$/;
+    const TIER5_MID_DIGIT_RE = /^(.{2,}?)(?<![a-zA-Z0-9０-９.。])[\s]*([1-9１-９])\s*[:：·—–\-]\s*(.+)$/;
+
+    function makeSeasonResult(base, num) {
+      if (num && num > 0 && num <= 100 && base) {
+        return { baseTitle: base, seasonNum: num, seasonLabel: `第${num}季`, isExplicit: true };
+      }
+      return null;
+    }
 
     function parseSeasonInfo(rawTitle) {
       if (!rawTitle || typeof rawTitle !== 'string') {
         return { baseTitle: '', seasonNum: 1, seasonLabel: '第1季', isExplicit: false };
       }
       const title = rawTitle.trim();
-      for (const pattern of SEASON_PATTERNS) {
-        const match = title.match(pattern);
+
+      // Tier 1: Explicit 第<num><季|部|期|辑> at suffix or prefix
+      let match = title.match(TIER1_SUFFIX_RE);
+      if (match) {
+        const res = makeSeasonResult(cleanBaseTitle(title.slice(0, match.index)), parseChineseNumber(match[1]));
+        if (res) return res;
+      }
+      for (const re of [TIER1_PREFIX_BRACKET_RE, TIER1_PREFIX_RE]) {
+        match = title.match(re);
+        if (match) {
+          const res = makeSeasonResult(cleanBaseTitle(title.slice(match[0].length)), parseChineseNumber(match[1]));
+          if (res) return res;
+        }
+      }
+
+      // Tier 2: Explicit Season <num> / S<num> at suffix or prefix
+      match = title.match(TIER2_SUFFIX_RE);
+      if (match) {
+        const res = makeSeasonResult(cleanBaseTitle(title.slice(0, match.index)), parseChineseNumber(match[1]));
+        if (res) return res;
+      }
+      for (const re of [TIER2_PREFIX_BRACKET_RE, TIER2_PREFIX_RE]) {
+        match = title.match(re);
+        if (match) {
+          const res = makeSeasonResult(cleanBaseTitle(title.slice(match[0].length)), parseChineseNumber(match[1]));
+          if (res) return res;
+        }
+      }
+
+      // Tier 3: Explicit season marker in the middle of the title
+      for (const re of TIER3_PATTERNS) {
+        match = title.match(re);
         if (match) {
           const num = parseChineseNumber(match[1]);
-          if (num && num > 0 && num <= 100) {
-            const rawBase = title.slice(0, match.index).trim();
-            const baseTitle = rawBase.replace(/[\s:：·_—\-]+$/, '').trim() || rawBase;
-            if (baseTitle) {
-              return { baseTitle, seasonNum: num, seasonLabel: `第${num}季`, isExplicit: true };
-            }
+          const before = title.slice(0, match.index);
+          const after = title.slice(match.index + match[0].length);
+          const beforeClean = cleanBaseTitle(before.replace(/之+$/, ''));
+          const afterClean = cleanBaseTitle(after.replace(/^之+/, ''));
+          const base = BRACKET_WRAPPER_RE.test(before) && afterClean
+            ? afterClean
+            : (beforeClean || afterClean);
+          const res = makeSeasonResult(base, num);
+          if (res) return res;
+        }
+      }
+
+      // Tier 4: Unit without 第 (<num><季|部|期|辑>) at suffix or guarded prefix
+      match = title.match(TIER4_SUFFIX_RE);
+      if (match) {
+        const rawBefore = title.slice(0, match.index);
+        if (!/第\s*$/.test(rawBefore)) {
+          const res = makeSeasonResult(cleanBaseTitle(rawBefore), parseChineseNumber(match[1]));
+          if (res) return res;
+        }
+      }
+      for (const re of [TIER4_PREFIX_BRACKET_RE, TIER4_PREFIX_SEP_RE, TIER4_PREFIX_ARABIC_RE]) {
+        match = title.match(re);
+        if (match) {
+          const res = makeSeasonResult(cleanBaseTitle(title.slice(match[0].length)), parseChineseNumber(match[1]));
+          if (res) return res;
+        }
+      }
+
+      // Tier 5: Bracketed number / Roman numeral / bare single digit 1..9
+      match = title.match(TIER5_BRACKET_RE);
+      if (match && !/^[0０]/.test(match[1])) {
+        const num = parseChineseNumber(match[1]);
+        if (num && num >= 1 && num <= 99) {
+          const res = makeSeasonResult(cleanBaseTitle(title.slice(0, match.index)), num);
+          if (res) return res;
+        }
+      }
+      for (const re of [TIER5_UNICODE_ROMAN_RE, TIER5_ASCII_ROMAN_RE, TIER5_BARE_DIGIT_RE]) {
+        match = title.match(re);
+        if (match) {
+          const base = cleanBaseTitle(title.slice(0, match.index));
+          if (base.length >= 2) {
+            const res = makeSeasonResult(base, parseChineseNumber(match[1]));
+            if (res) return res;
           }
         }
       }
-      const cleaned = title.replace(/[\s:：·_—\-]+$/, '').trim() || title;
+      match = title.match(TIER5_MID_DIGIT_RE);
+      if (match) {
+        const base = cleanBaseTitle(match[1]);
+        if (base.length >= 2) {
+          const res = makeSeasonResult(base, parseChineseNumber(match[2]));
+          if (res) return res;
+        }
+      }
+
+      const cleaned = cleanBaseTitle(title) || title;
       return { baseTitle: cleaned, seasonNum: 1, seasonLabel: '第1季', isExplicit: false };
     }
 
     function normalizeBaseTitle(title) {
       return (title || '')
+        .normalize('NFKC')
         .trim()
         .toLowerCase()
+        .replace(/[《》]/g, '')
+        .replace(/[—–]/g, '-')
         .replace(/[：:]/g, ':')
         .replace(/[，,]/g, ',')
         .replace(/[！!]/g, '!')
@@ -1305,7 +1458,7 @@ const app = createApp({
         series_id: series.series_id,
         series_title: series.series_title,
         cover: series.cover,
-        total: series.episodes?.length || series.total,
+        total: series.episodes?.length || series.total || series.episode_count || 0,
         social_info: series.social_info,
         tags: series.tags,
         seasonNum,
@@ -1313,8 +1466,10 @@ const app = createApp({
         isExplicit
       };
 
-      const cached = seasonsCache.get(baseTitle);
-      if (cached && Array.isArray(cached) && cached.length > 0) {
+      const normBase = normalizeBaseTitle(baseTitle);
+      const cacheKey = normBase || baseTitle;
+      const cached = seasonsCache.get(cacheKey);
+      if (cached && Array.isArray(cached) && cached.length > 0 && cached.some(s => s.series_id === currentItem.series_id)) {
         relatedSeasons.value = cached;
         return;
       }
@@ -1335,8 +1490,8 @@ const app = createApp({
         }
         if (requestId !== currentSeasonsRequest) return;
 
-        const normBase = normalizeBaseTitle(baseTitle);
         const seenIds = new Set();
+        const exactBaseIds = new Set([currentItem.series_id]);
         const result = [];
 
         seenIds.add(currentItem.series_id);
@@ -1349,11 +1504,12 @@ const app = createApp({
 
           if (itemNormBase === normBase || (normBase.length >= 4 && itemNormBase.includes(normBase))) {
             seenIds.add(item.series_id);
+            if (itemNormBase === normBase) exactBaseIds.add(item.series_id);
             result.push({
               series_id: item.series_id,
               series_title: item.series_title,
               cover: item.cover,
-              total: item.total,
+              total: Number(item.total || item.episode_count) || 0,
               social_info: item.social_info,
               tags: item.tags,
               seasonNum: parsed.seasonNum,
@@ -1368,10 +1524,14 @@ const app = createApp({
           if (a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
           if (a.isExplicit && !b.isExplicit) return -1;
           if (!a.isExplicit && b.isExplicit) return 1;
+          const aExact = exactBaseIds.has(a.series_id);
+          const bExact = exactBaseIds.has(b.series_id);
+          if (aExact && !bExact) return -1;
+          if (!aExact && bExact) return 1;
           return (b.total || 0) - (a.total || 0);
         });
 
-        seasonsCache.set(baseTitle, result);
+        seasonsCache.set(cacheKey, result);
         relatedSeasons.value = result;
       } catch (err) {
         if (requestId !== currentSeasonsRequest) return;

@@ -98,7 +98,7 @@ function parseSearchPayload(payload, { page = 1, keyword = '' } = {}) {
       const seriesId = String(video.series_id);
       const baseTitle = cleanTitle(srcCell?.search_high_light?.title?.text || video.title || srcCell?.cell_name || '');
       const aliasTitle = cleanTitle(srcCell?.search_high_light?.alias_name?.text || video?.alias_name || '');
-      const title = baseTitle && aliasTitle && aliasTitle.startsWith(baseTitle) ? aliasTitle : baseTitle;
+      const title = baseTitle && aliasTitle && (aliasTitle.startsWith(baseTitle) || aliasTitle.endsWith(baseTitle)) ? aliasTitle : baseTitle;
       if (!title || seen.has(seriesId)) continue;
       seen.add(seriesId);
       const matched = matchesSearchKeyword(keyword, title, video?.alias_name, video?.series_intro, video?.video_desc,
