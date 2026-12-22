@@ -841,6 +841,73 @@ test('fullscreen auto-hide: controls hide when idle while playing, awaken on int
   assert.equal(bodyClasses.has('hide-cursor'), false);
 });
 
+test('auto-advance keeps hidden controls hidden at the next episode; manual switches still reveal them', async () => {
+  let timerFn = null;
+  let timerMs = 0;
+  const bodyClasses = new Set();
+  const state = client(async () => response([]), {
+    setTimeout: (fn, ms) => { timerFn = fn; timerMs = ms; return 123; },
+    clearTimeout: () => { timerFn = null; },
+    document: {
+      fullscreenElement: null,
+      documentElement: { classList: { add() {} } },
+      body: {
+        classList: {
+          add: cls => bodyClasses.add(cls),
+          remove: cls => bodyClasses.delete(cls),
+          toggle: (cls, val) => { if (val) bodyClasses.add(cls); else bodyClasses.delete(cls); },
+          contains: cls => bodyClasses.has(cls)
+        }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null
+    }
+  });
+  state.activeEpisodes.value = [
+    { vid: 'v1', vid_index: 1 },
+    { vid: 'v2', vid_index: 2 }
+  ];
+  state.activeEpisodeIndex.value = 1;
+  state.isFullscreen.value = true;
+  state.isPlaying.value = true;
+  const video = { duration: 120, currentTime: 118, buffered: { length: 0 }, paused: false,
+    pause() {}, play() { return Promise.resolve(); } };
+  state.videoEl.value = video;
+
+  // 全屏空闲后控件隐藏
+  state.resetControlsTimer();
+  timerFn();
+  assert.equal(state.isControlsHidden.value, true);
+  assert.equal(bodyClasses.has('hide-cursor'), true);
+
+  // 自动连播：本集结束自动切到下一集，新 video 的 play 事件不应把控件弹出来
+  state.onEnded({ target: video });
+  assert.equal(state.activeEpisodeIndex.value, 2);
+  state.onPlay({ target: video });
+  assert.equal(state.isControlsHidden.value, true, '自动连播切集不应弹出控件');
+  assert.equal(bodyClasses.has('hide-cursor'), true, '隐藏光标状态也应保留');
+  assert.equal(timerMs, 2500, '连播切集后仍需重新安排自动隐藏计时');
+  timerFn();
+  assert.equal(state.isControlsHidden.value, true);
+
+  // 切集间隙旧 video 触发的 pause 同样不应唤醒控件
+  state.activeEpisodeIndex.value = 1;
+  state.onEnded({ target: video });
+  state.onPause({ target: video });
+  assert.equal(state.isControlsHidden.value, true, '切集间隙的 pause 不应唤醒控件');
+  state.onPlay({ target: video });
+  assert.equal(state.isControlsHidden.value, true);
+
+  // 用户主动切集仍应显示控件
+  state.activeEpisodeIndex.value = 1;
+  state.setControlsHidden(true);
+  state.switchEpisode({ vid_index: 2 });
+  state.onPlay({ target: video });
+  assert.equal(state.isControlsHidden.value, false, '用户主动切集应显示控件');
+  assert.equal(bodyClasses.has('hide-cursor'), false);
+});
+
 test('theater sidebar toggle button toggles state and updates responsive button UI', () => {
   const state = client(async () => response([]));
   state.mountForTest();

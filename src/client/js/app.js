@@ -130,6 +130,8 @@ const app = createApp({
     const isFullscreen = ref(false);
     const isControlsHidden = ref(false);
     let controlsHideTimer = null;
+    // 自动连播切集时保留上一集已隐藏的控件状态，避免短剧每集开头控件短暂弹出干扰观看。
+    let preserveControlsHiddenOnPlay = false;
     const previewTime = ref(0);
     const previewPercent = ref(0);
     const showPreview = ref(false);
@@ -578,10 +580,8 @@ const app = createApp({
       clearTimeout(controlsHideTimer);
     }
 
-    function resetControlsTimer() {
-      if (isControlsHidden.value) {
-        setControlsHidden(false);
-      }
+    // 仅重置“空闲后自动隐藏”计时器，不改变当前控件显隐状态。
+    function armControlsHideTimer() {
       clearTimeout(controlsHideTimer);
       if (isFullscreen.value && isPlaying.value && !isScrubbing.value) {
         controlsHideTimer = setTimeout(() => {
@@ -590,6 +590,13 @@ const app = createApp({
           }
         }, 2500);
       }
+    }
+
+    function resetControlsTimer() {
+      if (isControlsHidden.value) {
+        setControlsHidden(false);
+      }
+      armControlsHideTimer();
     }
     function previewSeek(event) {
       const rect = event.currentTarget.getBoundingClientRect();
@@ -1455,6 +1462,7 @@ const app = createApp({
 
     function leaveTheater() {
       theaterRequest++;
+      preserveControlsHiddenOnPlay = false;
       saveProgressNow();
       if (videoEl.value && typeof videoEl.value.pause === 'function') videoEl.value.pause();
       resetPlayback();
@@ -1474,6 +1482,7 @@ const app = createApp({
 
     async function openTheater(drama) {
       const request = ++theaterRequest;
+      preserveControlsHiddenOnPlay = false;
       lastRequestedDrama = drama;
       if (viewMode.value !== 'theater') {
         catalogScrollTop = window.scrollY || 0;
@@ -1769,7 +1778,11 @@ const app = createApp({
       notePlaybackProgress();
       // play 事件只代表播放指令生效，不能等同于首帧/元数据已就绪，避免排障时误判。
       reportClientLog('INFO', `播放器起播: 《${activeSeries.value?.series_title || ''}》 第 ${activeEpisodeIndex.value} 集, playEventOnly=true, duration=${duration.value}, readyState=${videoEl.value?.readyState ?? 'n/a'}`);
-      resetControlsTimer();
+      // 自动连播切集：保持上一集的控件隐藏状态，只重新计时；用户主动操作仍走 resetControlsTimer 唤醒控件。
+      const preserveHidden = preserveControlsHiddenOnPlay;
+      preserveControlsHiddenOnPlay = false;
+      if (preserveHidden) armControlsHideTimer();
+      else resetControlsTimer();
     }
 
     function checkVideoDimensionsFallback(video) {
@@ -1808,7 +1821,8 @@ const app = createApp({
       danmakuEngine?.pause?.();
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
       saveProgressNow();
-      setControlsHidden(false);
+      // 自动连播切集间隙旧 video 可能触发 pause，此时不应把已隐藏的控件重新显示出来。
+      if (!preserveControlsHiddenOnPlay) setControlsHidden(false);
       clearTimeout(controlsHideTimer);
     }
 
@@ -1877,6 +1891,8 @@ const app = createApp({
     function onEnded(event) {
       if (event && event.target !== videoEl.value) return;
       console.log('[Player] 本集播放完成，正在无感自动切入下一集...');
+      // 仅当确实存在下一集时才标记连播；末集保持原行为，避免遗留状态影响后续手动播放。
+      preserveControlsHiddenOnPlay = activeEpisodes.value.some(ep => ep.vid_index === activeEpisodeIndex.value + 1);
       playNextEpisode();
     }
 
