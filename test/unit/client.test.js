@@ -841,11 +841,13 @@ test('fullscreen auto-hide: controls hide when idle while playing, awaken on int
   assert.equal(bodyClasses.has('hide-cursor'), false);
 });
 
-test('auto-advance keeps hidden controls hidden at the next episode; manual switches still reveal them', async () => {
+test('auto-advance keeps hidden controls hidden; real user interaction still reveals them', async () => {
   let timerFn = null;
   let timerMs = 0;
+  let now = 10000;
   const bodyClasses = new Set();
   const state = client(async () => response([]), {
+    Date: { now: () => now },
     setTimeout: (fn, ms) => { timerFn = fn; timerMs = ms; return 123; },
     clearTimeout: () => { timerFn = null; },
     document: {
@@ -881,11 +883,14 @@ test('auto-advance keeps hidden controls hidden at the next episode; manual swit
   assert.equal(state.isControlsHidden.value, true);
   assert.equal(bodyClasses.has('hide-cursor'), true);
 
-  // 自动连播：本集结束自动切到下一集，新 video 的 play 事件不应把控件弹出来
+  // 自动连播：本集结束自动切到下一集，进入静默期
   state.onEnded({ target: video });
   assert.equal(state.activeEpisodeIndex.value, 2);
   state.onPlay({ target: video });
   assert.equal(state.isControlsHidden.value, true, '自动连播切集不应弹出控件');
+  // 切集时新 video 挂载派发的合成 pointermove/mousemove -> resetControlsTimer
+  state.resetControlsTimer();
+  assert.equal(state.isControlsHidden.value, true, '自动连播切集后的合成鼠标事件不应弹出控件');
   assert.equal(bodyClasses.has('hide-cursor'), true, '隐藏光标状态也应保留');
   assert.equal(timerMs, 2500, '连播切集后仍需重新安排自动隐藏计时');
   timerFn();
@@ -896,11 +901,22 @@ test('auto-advance keeps hidden controls hidden at the next episode; manual swit
   state.onEnded({ target: video });
   state.onPause({ target: video });
   assert.equal(state.isControlsHidden.value, true, '切集间隙的 pause 不应唤醒控件');
-  state.onPlay({ target: video });
-  assert.equal(state.isControlsHidden.value, true);
 
-  // 用户主动切集仍应显示控件
+  // 静默期内真实鼠标位移应解除静默并唤醒控件（不误伤用户主动交互）
+  state.handleWindowMouseMove({ clientX: 120, clientY: 240 });
+  assert.equal(state.isControlsHidden.value, false, '真实鼠标位移应解除静默并唤醒控件');
+  assert.equal(bodyClasses.has('hide-cursor'), false);
+
+  // 静默期自然过期后，被动事件也应正常唤醒控件
+  state.setControlsHidden(true);
   state.activeEpisodeIndex.value = 1;
+  state.onEnded({ target: video });
+  assert.equal(state.isControlsHidden.value, true);
+  now += 2000; // 超过 1500ms 静默窗口
+  state.resetControlsTimer();
+  assert.equal(state.isControlsHidden.value, false, '静默期过期后应正常唤醒控件');
+
+  // 用户主动切集（静默已清除）仍应显示控件
   state.setControlsHidden(true);
   state.switchEpisode({ vid_index: 2 });
   state.onPlay({ target: video });

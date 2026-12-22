@@ -130,8 +130,12 @@ const app = createApp({
     const isFullscreen = ref(false);
     const isControlsHidden = ref(false);
     let controlsHideTimer = null;
-    // 自动连播切集时保留上一集已隐藏的控件状态，避免短剧每集开头控件短暂弹出干扰观看。
-    let preserveControlsHiddenOnPlay = false;
+    // 自动连播切集静默期：这段时间内禁止“被动”唤醒控件（切集时 video 元素替换会派发合成鼠标事件），
+    // 避免短剧每集开头控件短暂弹出。用户主动操作（按键/拖动/全屏/真实鼠标位移）会立即清除静默。
+    let controlsWakeSuppressedUntil = 0;
+    let lastMouseX = -1;
+    let lastMouseY = -1;
+    const AUTO_ADVANCE_QUIET_MS = 1500;
     const previewTime = ref(0);
     const previewPercent = ref(0);
     const showPreview = ref(false);
@@ -570,7 +574,15 @@ const app = createApp({
       }
     }
 
-    function handleWindowMouseMove() {
+    function handleWindowMouseMove(event) {
+      // 真实鼠标位移视为用户主动交互，立即解除连播静默；合成事件（切集时元素替换）坐标不变，不解除。
+      const x = event?.clientX ?? lastMouseX;
+      const y = event?.clientY ?? lastMouseY;
+      if (x !== lastMouseX || y !== lastMouseY) {
+        lastMouseX = x;
+        lastMouseY = y;
+        controlsWakeSuppressedUntil = 0;
+      }
       if (isFullscreen.value && isControlsHidden.value) {
         resetControlsTimer();
       }
@@ -578,6 +590,10 @@ const app = createApp({
 
     function clearControlsTimer() {
       clearTimeout(controlsHideTimer);
+    }
+
+    function suppressControlsWake() {
+      controlsWakeSuppressedUntil = Date.now() + AUTO_ADVANCE_QUIET_MS;
     }
 
     // 仅重置“空闲后自动隐藏”计时器，不改变当前控件显隐状态。
@@ -593,7 +609,8 @@ const app = createApp({
     }
 
     function resetControlsTimer() {
-      if (isControlsHidden.value) {
+      // 自动连播静默期：只重排自动隐藏计时，不唤醒控件；用户主动操作会先清除静默再走到这里。
+      if (isControlsHidden.value && Date.now() >= controlsWakeSuppressedUntil) {
         setControlsHidden(false);
       }
       armControlsHideTimer();
@@ -638,6 +655,7 @@ const app = createApp({
     function fullscreenChanged() {
       const active = Boolean(typeof document !== 'undefined' && document.fullscreenElement);
       isFullscreen.value = active;
+      controlsWakeSuppressedUntil = 0;
       if (!active) {
         fullscreenExitAt = Date.now();
         setControlsHidden(false);
@@ -1462,7 +1480,7 @@ const app = createApp({
 
     function leaveTheater() {
       theaterRequest++;
-      preserveControlsHiddenOnPlay = false;
+      controlsWakeSuppressedUntil = 0;
       saveProgressNow();
       if (videoEl.value && typeof videoEl.value.pause === 'function') videoEl.value.pause();
       resetPlayback();
@@ -1482,7 +1500,9 @@ const app = createApp({
 
     async function openTheater(drama) {
       const request = ++theaterRequest;
-      preserveControlsHiddenOnPlay = false;
+      controlsWakeSuppressedUntil = 0;
+      lastMouseX = -1;
+      lastMouseY = -1;
       lastRequestedDrama = drama;
       if (viewMode.value !== 'theater') {
         catalogScrollTop = window.scrollY || 0;
@@ -1778,11 +1798,8 @@ const app = createApp({
       notePlaybackProgress();
       // play 事件只代表播放指令生效，不能等同于首帧/元数据已就绪，避免排障时误判。
       reportClientLog('INFO', `播放器起播: 《${activeSeries.value?.series_title || ''}》 第 ${activeEpisodeIndex.value} 集, playEventOnly=true, duration=${duration.value}, readyState=${videoEl.value?.readyState ?? 'n/a'}`);
-      // 自动连播切集：保持上一集的控件隐藏状态，只重新计时；用户主动操作仍走 resetControlsTimer 唤醒控件。
-      const preserveHidden = preserveControlsHiddenOnPlay;
-      preserveControlsHiddenOnPlay = false;
-      if (preserveHidden) armControlsHideTimer();
-      else resetControlsTimer();
+      // resetControlsTimer 会按静默期决定是否唤醒控件：自动连播切集静默期内保持隐藏，用户主动起播则正常唤醒。
+      resetControlsTimer();
     }
 
     function checkVideoDimensionsFallback(video) {
@@ -1821,8 +1838,8 @@ const app = createApp({
       danmakuEngine?.pause?.();
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
       saveProgressNow();
-      // 自动连播切集间隙旧 video 可能触发 pause，此时不应把已隐藏的控件重新显示出来。
-      if (!preserveControlsHiddenOnPlay) setControlsHidden(false);
+      // 自动连播切集间隙旧 video 可能触发 pause，静默期内不唤醒控件。
+      if (Date.now() >= controlsWakeSuppressedUntil) setControlsHidden(false);
       clearTimeout(controlsHideTimer);
     }
 
@@ -1891,8 +1908,9 @@ const app = createApp({
     function onEnded(event) {
       if (event && event.target !== videoEl.value) return;
       console.log('[Player] 本集播放完成，正在无感自动切入下一集...');
-      // 仅当确实存在下一集时才标记连播；末集保持原行为，避免遗留状态影响后续手动播放。
-      preserveControlsHiddenOnPlay = activeEpisodes.value.some(ep => ep.vid_index === activeEpisodeIndex.value + 1);
+      // 仅当确实存在下一集时才进入静默期；末集保持原行为，避免遗留状态影响后续手动播放。
+      const hasNext = activeEpisodes.value.some(ep => ep.vid_index === activeEpisodeIndex.value + 1);
+      if (hasNext) suppressControlsWake();
       playNextEpisode();
     }
 
@@ -2347,6 +2365,7 @@ const app = createApp({
           captureFrames();
           return;
         }
+        controlsWakeSuppressedUntil = 0;
         resetControlsTimer();
         const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar' || e.key?.toLowerCase() === 'k';
         if (isSpace) {
