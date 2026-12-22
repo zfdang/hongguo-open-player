@@ -339,6 +339,7 @@
 
           <!-- 视频播放核心区 -->
           <div class="video-stage">
+            <div v-if="episodeOsd" class="episode-osd" role="status" aria-live="polite">第 {{ episodeOsd }} 集</div>
             <div v-if="osdMessage" class="player-osd" role="status">{{ osdMessage }}</div>
             <video 
               :key="currentStreamUrl"
