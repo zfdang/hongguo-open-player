@@ -31,6 +31,8 @@ class StreamService {
     // 正在下载解密中的 Promise 映射，避免并发 Range 请求重复下载
     this.inFlight = new Map();
     this.prefetchTimers = new Map();
+    this.mediaPrefetchTimers = new Map();
+    this.planPrefetchKey = null;
     this.queue = [];
     this.activeJob = null;
     this.maxPending = 8;
@@ -330,8 +332,11 @@ class StreamService {
     for (const waiter of [...this.waitingStreams]) waiter.finish(false);
     for (const timer of this.prefetchTimers.values()) clearTimeout(timer);
     this.prefetchTimers.clear();
+    for (const timer of this.mediaPrefetchTimers.values()) clearTimeout(timer);
+    this.mediaPrefetchTimers.clear();
     for (const job of this.inFlight.values()) job.controller.abort(new Error('Player stopped'));
     this.planPrefetch?.abort();
+    this.planPrefetchKey = null;
     for (const controller of this.streamControllers) controller.abort(new Error('Player stopped'));
     this.cache.clear();
     this.fragmentCache.clear();
@@ -360,11 +365,17 @@ class StreamService {
       if (metadataOnly) {
         const controller = new AbortController();
         this.planPrefetch = controller;
+        this.planPrefetchKey = key;
         this.getStreamingPlan(String(vid), quality, controller.signal, minValidityMs, false, allowHevc).then(() => {
           logger.info('StreamService', `[Prefetch] 成功预热下一集流分片元数据: vid=${vid}`);
         }).catch(error => {
           if (!controller.signal.aborted) logger.warn('StreamService', `[Prefetch] 下一集元数据预热失败: ${error.message}`);
-        }).finally(() => { if (this.planPrefetch === controller) this.planPrefetch = null; });
+        }).finally(() => {
+          if (this.planPrefetch === controller) {
+            this.planPrefetch = null;
+            this.planPrefetchKey = null;
+          }
+        });
         return;
       }
       this.getDecryptedBuffer(vid, quality, { background: true, allowHevc }).then(() => {
@@ -375,6 +386,47 @@ class StreamService {
     }, 4000);
     timer.unref?.();
     this.prefetchTimers.set(key, timer);
+  }
+
+  /**
+   * 播放期间后台并发预拉取下一集完整解密视频（不等待当前集流请求结束）
+   */
+  prefetchMedia(vid, quality = 'auto', allowHevc = true, delayMs = 800) {
+    if (!vid || !/^\d{1,30}$/.test(String(vid))) return { status: 'invalid' };
+    quality = normalizeDownloadQuality(quality);
+    const key = this.cacheKey(vid, quality, allowHevc);
+    if (this.cache.has(key)) return { status: 'cached' };
+    if (this.inFlight.has(key) || this.mediaPrefetchTimers.has(key)) return { status: 'inflight' };
+    const existingMetaTimer = this.prefetchTimers.get(key);
+    if (existingMetaTimer) {
+      clearTimeout(existingMetaTimer);
+      this.prefetchTimers.delete(key);
+    }
+    for (const timer of this.mediaPrefetchTimers.values()) clearTimeout(timer);
+    this.mediaPrefetchTimers.clear();
+    if (this.activeJob?.background && this.activeJob.key !== key) {
+      this.activeJob.controller.abort(new Error('Stale media prefetch cancelled'));
+    }
+    for (const job of this.queue) {
+      if (job.background && job.key !== key) {
+        job.controller.abort(new Error('Stale media prefetch cancelled'));
+      }
+    }
+    const timer = setTimeout(() => {
+      this.mediaPrefetchTimers.delete(key);
+      if (this.cache.has(key) || this.inFlight.has(key)) return;
+      if (this.activeJob && !this.activeJob.background) return;
+      this.getDecryptedBuffer(String(vid), quality, { background: true, allowHevc }).then(buf => {
+        logger.info('StreamService', `[PrefetchMedia] 下一集全量预拉取缓存就绪: vid=${vid}, quality=${quality}, 大小=${buf.length} 字节`);
+      }).catch(err => {
+        if (!/aborted|cancelled|superseded|stopped/i.test(err?.message || '')) {
+          logger.warn('StreamService', `[PrefetchMedia] 预拉取分集 ${vid} 失败: ${err.message}`);
+        }
+      });
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.mediaPrefetchTimers.set(key, timer);
+    return { status: 'scheduled' };
   }
 
   /**
@@ -497,29 +549,35 @@ class StreamService {
       return;
     }
     if (res.destroyed) { this.releaseStreamSlot(); return; }
-    this.planPrefetch?.abort();
-    const controller = new AbortController();
-    this.streamControllers.add(controller);
-    const disconnected = () => { if (!res.writableEnded) controller.abort(new Error('Playback disconnected')); };
-    res.once?.('close', disconnected);
     const t0 = Date.now();
     const refreshToken = req.query?.refresh ? String(req.query.refresh).trim() : '';
     const isRefresh = Boolean(refreshToken && refreshToken !== '0' && refreshToken !== 'false');
     const quality = normalizeDownloadQuality(req.query?.quality || 'auto');
     const allowHevc = req.query?.hevc !== '0';
     const planKey = this.cacheKey(vid, quality, allowHevc);
+    const nextPlanKey = req.query?.next_vid ? this.cacheKey(req.query.next_vid, quality, allowHevc) : null;
+    if (this.planPrefetchKey && this.planPrefetchKey !== nextPlanKey) this.planPrefetch?.abort();
+    const controller = new AbortController();
+    this.streamControllers.add(controller);
+    const disconnected = () => { if (!res.writableEnded) controller.abort(new Error('Playback disconnected')); };
+    res.once?.('close', disconnected);
     if (isRefresh) {
       const refreshKey = `${planKey}:${refreshToken}`;
       if (!this.consumedRefreshes.has(refreshKey)) {
         this.consumedRefreshes.set(refreshKey, Date.now());
-        this.plans.delete(this.cacheKey(vid, quality, true));
-        this.plans.delete(this.cacheKey(vid, quality, false));
-        this.plans.delete(String(vid));
-        this.cache.delete(this.cacheKey(vid, quality, true));
-        this.cache.delete(this.cacheKey(vid, quality, false));
-        this.fragmentCache.delete(this.cacheKey(vid, quality, true));
-        this.fragmentCache.delete(this.cacheKey(vid, quality, false));
-        this.cache.delete(String(vid));
+        const keysToClear = [this.cacheKey(vid, quality, true), this.cacheKey(vid, quality, false), String(vid)];
+        for (const k of keysToClear) {
+          this.plans.delete(k);
+          this.cache.delete(k);
+          this.fragmentCache.delete(k);
+          const mediaTimer = this.mediaPrefetchTimers.get(k);
+          if (mediaTimer) {
+            clearTimeout(mediaTimer);
+            this.mediaPrefetchTimers.delete(k);
+          }
+          const job = this.inFlight.get(k);
+          if (job) job.controller.abort(new Error('Manual stream refresh'));
+        }
         appSource.clearEntryCache?.(vid);
         logger.info('StreamService', `收到单次有效刷新指令，已清空播放计划与模型缓存: vid=${vid}, token=${refreshToken}`);
         while (this.consumedRefreshes.size > 200) {
@@ -531,6 +589,11 @@ class StreamService {
       logger.info('StreamService', `收到流媒体Range请求: vid=${vid}, Range=${req.headers.range || '全量'}, quality=${quality}`);
       if (this.cache.has(planKey) || (allowHevc && this.cache.has(String(vid)))) {
         logger.info('StreamService', `命中完整视频内存缓存，直接进入缓冲分片播放: vid=${vid}, quality=${quality}`);
+        return await this.handleBufferedStream(req, res, vid, allowHevc);
+      }
+      const inflightJob = this.inFlight.get(planKey);
+      if (inflightJob && !inflightJob.controller.signal.aborted && req.query?.mse !== 'stream') {
+        logger.info('StreamService', `命中预拉取进行中的缓存任务，无缝接管缓冲播放: vid=${vid}, quality=${quality}`);
         return await this.handleBufferedStream(req, res, vid, allowHevc);
       }
       const cachedFragment = this.fragmentCache.get(planKey);
