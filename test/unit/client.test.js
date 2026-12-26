@@ -2322,3 +2322,325 @@ test('P captures once per press in the desktop theater and leaves playback alone
   assert.deepEqual(saved, [2, 3]);
   assert.equal(video.paused, false);
 });
+
+test('onEnded auto-advances across seasons from episode 1 ignoring saved_progress and stops on final season', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const seriesMap = {
+    s1: {
+      series_id: 's1',
+      series_title: '长风破浪第一季',
+      total: 2,
+      episodes: [{ vid: 's1_1', vid_index: 1 }, { vid: 's1_2', vid_index: 2 }]
+    },
+    s2: {
+      series_id: 's2',
+      series_title: '长风破浪第二季',
+      total: 2,
+      episodes: [{ vid: 's2_1', vid_index: 1 }, { vid: 's2_2', vid_index: 2 }],
+      saved_progress: { episode_index: 2, position_sec: 55 }
+    },
+    s3: {
+      series_id: 's3',
+      series_title: '长风破浪第三季',
+      total: 1,
+      episodes: [{ vid: 's3_1', vid_index: 1 }]
+    }
+  };
+  const seriesRequests = [];
+  const state = client(async (url) => {
+    if (url.startsWith('/api/search?')) {
+      return response({
+        results: [
+          { series_id: 's3', series_title: '长风破浪第三季', episode_count: 1 },
+          { series_id: 's2', series_title: '长风破浪第二季', episode_count: 2 },
+          { series_id: 's1', series_title: '长风破浪第一季', episode_count: 2 }
+        ],
+        hasMore: false
+      });
+    }
+    if (url.startsWith('/api/series/')) {
+      const id = url.split('/').pop();
+      seriesRequests.push(id);
+      return response(seriesMap[id]);
+    }
+    return response({});
+  });
+
+  const video = { duration: 100, currentTime: 0, buffered: { length: 0 }, paused: false,
+    pause() {}, play() { return Promise.resolve(); } };
+  state.videoEl.value = video;
+
+  await state.openTheater({ series_id: 's1', series_title: '长风破浪第一季' });
+  await flush();
+  assert.equal(state.relatedSeasons.value.length, 3);
+  assert.equal(state.nextSeason.value?.series_id, 's2');
+
+  // Last episode of Season 1 ends -> auto-advance to Season 2 episode 1 (ignoring saved_progress)
+  state.activeEpisodeIndex.value = 2;
+  assert.equal(state.hasNextEpisode.value, false);
+  state.onEnded({ target: video });
+  await flush();
+  await flush();
+  assert.equal(state.activeSeries.value.series_id, 's2');
+  assert.equal(state.activeEpisodeIndex.value, 1);
+  assert.equal(state.currentTime.value, 0);
+  assert.match(state.toastText.value, /本季已播完，自动切换至第2季：《长风破浪第二季》/);
+  video.currentTime = 0;
+  state.onLoadedMetadata({ target: video });
+  assert.equal(video.currentTime, 0, 'auto-advance must not resume Season 2 saved_progress');
+
+  // Last episode of Season 2 ends -> auto-advance to Season 3 episode 1
+  state.activeEpisodeIndex.value = 2;
+  state.onEnded({ target: video });
+  await flush();
+  await flush();
+  assert.equal(state.activeSeries.value.series_id, 's3');
+  assert.equal(state.activeEpisodeIndex.value, 1);
+  assert.equal(state.nextSeason.value, null);
+
+  // Final season ends -> stay on Season 3, no extra series request, controls unlock on pause
+  const requestsBeforeFinalEnd = seriesRequests.length;
+  state.isFullscreen.value = true;
+  state.setControlsHidden(true);
+  state.onEnded({ target: video });
+  await flush();
+  state.onPause({ target: video });
+  assert.equal(seriesRequests.length, requestsBeforeFinalEnd);
+  assert.equal(state.activeSeries.value.series_id, 's3');
+  assert.equal(state.isControlsHidden.value, false);
+});
+
+test('fullscreen auto-advance to next season keeps controls hidden until real interaction and unlocks on error', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const bodyClasses = new Set();
+  let failSeason2 = false;
+  const state = client(async (url) => {
+    if (url.startsWith('/api/series/s2')) {
+      if (failSeason2) return response({ error: '加载失败' });
+      return response({
+        series_id: 's2',
+        series_title: '测试剧第二季',
+        total: 1,
+        episodes: [{ vid: 's2_1', vid_index: 1 }]
+      });
+    }
+    return response({});
+  }, {
+    document: {
+      fullscreenElement: null,
+      documentElement: { classList: { add() {} } },
+      body: {
+        classList: {
+          add: cls => bodyClasses.add(cls),
+          remove: cls => bodyClasses.delete(cls),
+          toggle: (cls, val) => { if (val) bodyClasses.add(cls); else bodyClasses.delete(cls); },
+          contains: cls => bodyClasses.has(cls)
+        }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null
+    }
+  });
+
+  const video = { duration: 100, currentTime: 99, buffered: { length: 0 }, paused: false,
+    pause() {}, play() { return Promise.resolve(); } };
+  state.videoEl.value = video;
+  state.viewMode.value = 'theater';
+  state.isFullscreen.value = true;
+  state.isPlaying.value = true;
+  state.activeSeries.value = { series_id: 's1', series_title: '测试剧第一季', total: 1 };
+  state.activeEpisodes.value = [{ vid: 's1_1', vid_index: 1 }];
+  state.activeEpisodeIndex.value = 1;
+  state.relatedSeasons.value = [
+    { series_id: 's1', series_title: '测试剧第一季', seasonNum: 1, seasonLabel: '第1季' },
+    { series_id: 's2', series_title: '测试剧第二季', seasonNum: 2, seasonLabel: '第2季' }
+  ];
+  state.setControlsHidden(true);
+
+  state.onEnded({ target: video });
+  state.onPause({ target: video });
+  assert.equal(state.isControlsHidden.value, true);
+  assert.equal(bodyClasses.has('hide-cursor'), true);
+
+  await flush();
+  await flush();
+  assert.equal(state.activeSeries.value.series_id, 's2');
+  state.onPlay({ target: video });
+  assert.equal(state.isControlsHidden.value, true);
+  assert.equal(bodyClasses.has('hide-cursor'), true);
+
+  // First mouse event establishes baseline; identical coordinates stay hidden; real movement unlocks
+  state.handleWindowMouseMove({ clientX: 100, clientY: 200 });
+  assert.equal(state.isControlsHidden.value, true);
+  state.handleWindowMouseMove({ clientX: 100, clientY: 200 });
+  assert.equal(state.isControlsHidden.value, true);
+  state.handleWindowMouseMove({ clientX: 140, clientY: 200 });
+  assert.equal(state.isControlsHidden.value, false);
+  assert.equal(bodyClasses.has('hide-cursor'), false);
+
+  // Error path: if loading next season fails, unlock and reveal controls
+  failSeason2 = true;
+  state.activeSeries.value = { series_id: 's1', series_title: '测试剧第一季', total: 1 };
+  state.activeEpisodes.value = [{ vid: 's1_1', vid_index: 1 }];
+  state.activeEpisodeIndex.value = 1;
+  state.relatedSeasons.value = [
+    { series_id: 's1', series_title: '测试剧第一季', seasonNum: 1, seasonLabel: '第1季' },
+    { series_id: 's2', series_title: '测试剧第二季', seasonNum: 2, seasonLabel: '第2季' }
+  ];
+  state.setControlsHidden(true);
+  state.onEnded({ target: video });
+  await flush();
+  await flush();
+  assert.equal(state.isControlsHidden.value, false);
+  assert.equal(bodyClasses.has('hide-cursor'), false);
+  assert.match(state.videoErrorMessage.value, /加载剧集失败/);
+});
+
+test('getNextSeason skips duplicate entries with same seasonNum and returns null on season gap', () => {
+  const state = client(async () => response({}));
+  state.activeSeries.value = { series_id: 's1a' };
+  state.relatedSeasons.value = [
+    { series_id: 's1a', series_title: '剧第一季', seasonNum: 1, seasonLabel: '第1季' },
+    { series_id: 's1b', series_title: '剧第1季番外', seasonNum: 1, seasonLabel: '第1季' },
+    { series_id: 's2', series_title: '剧第二季', seasonNum: 2, seasonLabel: '第2季' }
+  ];
+  assert.equal(state.getNextSeason()?.series_id, 's2');
+  assert.equal(state.nextSeason.value?.series_id, 's2');
+
+  state.relatedSeasons.value = [
+    { series_id: 's1a', series_title: '剧第一季', seasonNum: 1, seasonLabel: '第1季' },
+    { series_id: 's3', series_title: '剧第三季', seasonNum: 3, seasonLabel: '第3季' }
+  ];
+  assert.equal(state.getNextSeason(), null);
+  assert.equal(state.nextSeason.value, null);
+});
+
+test('onEnded waits for in-flight fetchRelatedSeasons and aborts if user resumes or leaves theater', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const createDeferred = () => {
+    let resolve;
+    const promise = new Promise(r => { resolve = r; });
+    return { promise, resolve };
+  };
+  const searchResults = [
+    { series_id: 's1', series_title: '浮生录第一季', episode_count: 1 },
+    { series_id: 's2', series_title: '浮生录第二季', episode_count: 2 }
+  ];
+
+  async function setupPendingSeasonSearch() {
+    const deferred = createDeferred();
+    const seriesRequests = [];
+    const state = client(async (url) => {
+      if (url.startsWith('/api/search?')) return deferred.promise;
+      if (url.startsWith('/api/series/')) {
+        const id = url.split('/').pop();
+        seriesRequests.push(id);
+        return response({
+          series_id: id,
+          series_title: id === 's1' ? '浮生录第一季' : '浮生录第二季',
+          total: id === 's1' ? 1 : 2,
+          episodes: id === 's1'
+            ? [{ vid: 's1_1', vid_index: 1 }]
+            : [{ vid: 's2_1', vid_index: 1 }, { vid: 's2_2', vid_index: 2 }]
+        });
+      }
+      return response({});
+    });
+    const video = { duration: 100, currentTime: 99, buffered: { length: 0 }, paused: false,
+      pause() {}, play() { return Promise.resolve(); } };
+    state.videoEl.value = video;
+    await state.openTheater({ series_id: 's1', series_title: '浮生录第一季' });
+    return { state, video, deferred, seriesRequests };
+  }
+
+  // Case A: advances once in-flight search finishes
+  const caseA = await setupPendingSeasonSearch();
+  assert.equal(caseA.state.isCheckingSeasons.value, true);
+  caseA.state.onEnded({ target: caseA.video });
+  assert.equal(caseA.state.activeSeries.value.series_id, 's1');
+  caseA.deferred.resolve(response({ results: searchResults, hasMore: false }));
+  await flush();
+  await flush();
+  assert.equal(caseA.state.activeSeries.value.series_id, 's2');
+  assert.equal(caseA.state.activeEpisodeIndex.value, 1);
+
+  // Case B: aborts if user resumes playback before search resolves
+  const caseB = await setupPendingSeasonSearch();
+  caseB.state.onEnded({ target: caseB.video });
+  caseB.state.onPlay({ target: caseB.video });
+  caseB.deferred.resolve(response({ results: searchResults, hasMore: false }));
+  await flush();
+  await flush();
+  assert.equal(caseB.state.activeSeries.value.series_id, 's1');
+  assert.deepEqual(caseB.seriesRequests, ['s1']);
+
+  // Case C: aborts if user leaves theater before search resolves
+  const caseC = await setupPendingSeasonSearch();
+  caseC.state.onEnded({ target: caseC.video });
+  caseC.state.closeTheater();
+  assert.equal(caseC.state.isCheckingSeasons.value, false);
+  caseC.deferred.resolve(response({ results: searchResults, hasMore: false }));
+  await flush();
+  await flush();
+  assert.equal(caseC.state.viewMode.value, 'catalog');
+  assert.deepEqual(caseC.seriesRequests, ['s1']);
+});
+
+test('manual playNextEpisode switches to next season from episode 1 without locking controls while selectSeason resumes saved_progress', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const state = client(async (url) => {
+    if (url.startsWith('/api/series/s2')) {
+      return response({
+        series_id: 's2',
+        series_title: '测试剧第二季',
+        total: 2,
+        episodes: [{ vid: 's2_1', vid_index: 1 }, { vid: 's2_2', vid_index: 2 }],
+        saved_progress: { episode_index: 2, position_sec: 35 }
+      });
+    }
+    return response({});
+  });
+  const video = { duration: 100, currentTime: 0, buffered: { length: 0 }, paused: false,
+    pause() {}, play() { return Promise.resolve(); } };
+  state.videoEl.value = video;
+  state.viewMode.value = 'theater';
+  state.isFullscreen.value = true;
+  state.activeSeries.value = { series_id: 's1', series_title: '测试剧第一季', total: 1 };
+  state.activeEpisodes.value = [{ vid: 's1_1', vid_index: 1 }];
+  state.activeEpisodeIndex.value = 1;
+  state.relatedSeasons.value = [
+    { series_id: 's1', series_title: '测试剧第一季', seasonNum: 1, seasonLabel: '第1季' },
+    { series_id: 's2', series_title: '测试剧第二季', seasonNum: 2, seasonLabel: '第2季' }
+  ];
+  state.setControlsHidden(true);
+
+  const switched = state.playNextEpisode();
+  assert.equal(switched, true);
+  assert.match(state.toastText.value, /^切换至第2季：《测试剧第二季》$/);
+  await flush();
+  await flush();
+  assert.equal(state.activeSeries.value.series_id, 's2');
+  assert.equal(state.activeEpisodeIndex.value, 1);
+  state.onPause({ target: video });
+  assert.equal(state.isControlsHidden.value, false, 'manual switch must not lock controls');
+
+  // selectSeason still resumes saved_progress
+  state.activeSeries.value = { series_id: 's1', series_title: '测试剧第一季', total: 1 };
+  await state.selectSeason({ series_id: 's2', series_title: '测试剧第二季' });
+  assert.equal(state.activeSeries.value.series_id, 's2');
+  assert.equal(state.activeEpisodeIndex.value, 2);
+  video.currentTime = 0;
+  state.onLoadedMetadata({ target: video });
+  assert.equal(video.currentTime, 35);
+});
+
+test('index.html next-episode button binds hasNextEpisode and nextSeason', () => {
+  const path = require('node:path');
+  const html = fs.readFileSync(path.resolve(__dirname, '../../src/client/index.html'), 'utf-8');
+  assert.ok(html.includes(':disabled="!hasNextEpisode && !nextSeason"'), 'next button must enable when nextSeason exists');
+  assert.ok(
+    html.includes(':title="hasNextEpisode ? \'下一集 (↓)\' : (nextSeason ? \'下一季：\' + nextSeason.seasonLabel + \' (↓)\' : \'下一集 (↓)\')"'),
+    'next button title must advertise next season when on final episode'
+  );
+});

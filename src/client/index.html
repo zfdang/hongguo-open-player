@@ -404,7 +404,7 @@
                 <button class="ctrl-btn" @click="playPrevEpisode" :disabled="activeEpisodeIndex <= 1" title="上一集 (↑)">
                   ⏮
                 </button>
-                <button class="ctrl-btn" @click="playNextEpisode" :disabled="activeEpisodeIndex >= activeEpisodes.length" title="下一集 (↓)">
+                <button class="ctrl-btn" @click="playNextEpisode" :disabled="!hasNextEpisode && !nextSeason" :title="hasNextEpisode ? '下一集 (↓)' : (nextSeason ? '下一季：' + nextSeason.seasonLabel + ' (↓)' : '下一集 (↓)')">
                   ⏭
                 </button>
                 <span class="time-display">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
