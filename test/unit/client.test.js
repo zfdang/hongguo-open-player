@@ -963,6 +963,11 @@ test('theater sidebar toggle button toggles state and updates responsive button 
   assert.equal(state.sidebarOpen.value, true);
 });
 
+test('episode grid keeps short trailing groups aligned to the top of the sidebar', () => {
+  const css = fs.readFileSync(require.resolve('../../src/client/css/app.css'), 'utf8');
+  assert.match(css, /^\.episode-grid\s*\{[^}]*^\s*align-content:\s*start;/m);
+});
+
 test('index.html layout places favorite button to the left of sidebar-toggle-btn with state icons', () => {
   const path = require('node:path');
   const html = fs.readFileSync(path.resolve(__dirname, '../../src/client/index.html'), 'utf-8');
@@ -2321,12 +2326,4 @@ test('P captures once per press in the desktop theater and leaves playback alone
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(saved, [2, 3]);
   assert.equal(video.paused, false);
-});
-
-test('episode-grid aligns rows to start so short trailing groups do not stretch vertically', () => {
-  const path = require('node:path');
-  const css = fs.readFileSync(path.resolve(__dirname, '../../src/client/css/app.css'), 'utf-8');
-  const match = css.match(/\.episode-grid\s*\{[^}]*\}/);
-  assert.ok(match, '.episode-grid rule must exist in app.css');
-  assert.match(match[0], /align-content:\s*start;/);
 });
