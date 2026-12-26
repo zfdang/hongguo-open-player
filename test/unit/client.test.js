@@ -2322,3 +2322,11 @@ test('P captures once per press in the desktop theater and leaves playback alone
   assert.deepEqual(saved, [2, 3]);
   assert.equal(video.paused, false);
 });
+
+test('episode-grid aligns rows to start so short trailing groups do not stretch vertically', () => {
+  const path = require('node:path');
+  const css = fs.readFileSync(path.resolve(__dirname, '../../src/client/css/app.css'), 'utf-8');
+  const match = css.match(/\.episode-grid\s*\{[^}]*\}/);
+  assert.ok(match, '.episode-grid rule must exist in app.css');
+  assert.match(match[0], /align-content:\s*start;/);
+});
