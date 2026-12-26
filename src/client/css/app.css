@@ -1549,6 +1549,7 @@ html.platform-mac .app-header {
 .episode-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
+  align-content: start;
   gap: 8px;
   padding-top: 8px;
   overflow-y: auto;
