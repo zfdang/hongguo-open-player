@@ -99,6 +99,7 @@ const app = createApp({
     let pendingResumeSec = 0;
     let progressReady = false;
     let lastNearEndPrefetch = 0;
+    let prefetchedMediaVid = '';
     // 播放停滞自动重试：记录最后一次播放进度推进的时刻与已重试次数。
     const STALL_TIMEOUT_MS = 8000;
     const STALL_MAX_RETRIES = 2;
@@ -1648,6 +1649,7 @@ const app = createApp({
       bytevc2FallbackActive = false;
       runtimeHevcFallbackTriggered = false;
       lastNearEndPrefetch = 0;
+      prefetchedMediaVid = '';
       stopDanmakuAnimation();
       danmakuKey = '';
       progressReady = false;
@@ -1996,6 +1998,7 @@ const app = createApp({
       isBuffering.value = true;
       reportClientLog('WARN', '检测到视频画面尺寸为 0x0，当前环境可能不支持 HEVC 解码，自动切换至兼容片源或转码播放');
       hevcSupported.value = false;
+      prefetchedMediaVid = '';
       if (typeof nextTick === 'function') {
         nextTick(() => {
           videoEl.value?.play?.().catch(() => {});
@@ -2065,6 +2068,20 @@ const app = createApp({
       }
     }
 
+    function maybePrefetchNextMedia(remaining) {
+      if (viewMode.value !== 'theater' || !isPlaying.value || loadingSeries.value) return;
+      const shouldPrefetch = currentTime.value >= 2 || (Number.isFinite(remaining) && remaining > 0 && remaining <= 45);
+      if (!shouldPrefetch) return;
+      const next = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 1);
+      if (!next?.vid || prefetchedMediaVid === String(next.vid)) return;
+      const vid = String(next.vid);
+      prefetchedMediaVid = vid;
+      const query = hevcSupported.value ? '' : '?hevc=0';
+      fetch(`/api/prefetch-media/${encodeURIComponent(vid)}${query}`, { method: 'POST' })
+        .then(res => { if (res && !res.ok && prefetchedMediaVid === vid) prefetchedMediaVid = ''; })
+        .catch(() => { if (prefetchedMediaVid === vid) prefetchedMediaVid = ''; });
+    }
+
     function onTimeUpdate(event) {
       if (isScrubbing.value) return;
       if (event && event.target !== videoEl.value) return;
@@ -2073,6 +2090,7 @@ const app = createApp({
         notePlaybackProgress();
         const rate = Number(videoEl.value.playbackRate) || 1;
         const remaining = (duration.value - currentTime.value) / rate;
+        maybePrefetchNextMedia(remaining);
         if (isPlaying.value && Number.isFinite(remaining) && remaining > 0 && remaining <= 45 && Date.now() - lastNearEndPrefetch >= 20000) {
           const next = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 1);
           if (next?.vid) {

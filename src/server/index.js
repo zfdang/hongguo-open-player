@@ -264,6 +264,15 @@ app.post('/api/prefetch/:vid', (req, res) => {
   res.sendStatus(202);
 });
 
+app.post('/api/prefetch-media/:vid', (req, res) => {
+  const { vid } = req.params;
+  if (!/^\d{1,30}$/.test(vid)) return res.status(400).json({ error: '无效的分集编号' });
+  const allowHevc = req.query?.hevc !== '0';
+  const quality = typeof req.query?.quality === 'string' ? req.query.quality : 'auto';
+  const result = streamService.prefetchMedia(vid, quality, allowHevc);
+  res.status(result?.status === 'cached' ? 200 : 202).json({ ok: true, status: result?.status || 'scheduled' });
+});
+
 app.get('/api/stream/:vid', (req, res) => {
   const { vid } = req.params;
   streamService.handleStream(req, res, vid);
