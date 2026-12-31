@@ -30,6 +30,9 @@ jobs:
           - os: windows-latest
             arch: win-x64
             output: x64
+          - os: ubuntu-22.04
+            arch: linux-x64
+            output: x64
     steps:
       - uses: actions/checkout@v7
 
@@ -38,7 +41,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/bytevc2/${{ matrix.output }}
-          key: bytevc2-${{ matrix.arch }}-${{ hashFiles('scripts/build-bytevc2.sh', 'vendor/bytevc2/**') }}
+          key: bytevc2-${{ matrix.arch }}-${{ hashFiles('scripts/build-bytevc2.sh', 'scripts/build-bytevc2-linux.sh', 'vendor/bytevc2/**') }}
 
       - if: runner.os == 'Windows' && steps.cache-bytevc2.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
@@ -55,6 +58,9 @@ jobs:
       - if: runner.os == 'Windows' && steps.cache-bytevc2.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: bash scripts/build-bytevc2.sh
+
+      - if: runner.os == 'Linux' && steps.cache-bytevc2.outputs.cache-hit != 'true'
+        run: bash scripts/build-bytevc2-linux.sh
 
       - name: Verify decoder binary
         shell: bash

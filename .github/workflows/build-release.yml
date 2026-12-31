@@ -73,6 +73,9 @@ jobs:
           - os: windows-latest
             arch: win-x64
             output: x64
+          - os: ubuntu-22.04
+            arch: linux-x64
+            output: x64
     steps:
       - uses: actions/checkout@v7
 
@@ -81,7 +84,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/bytevc2/${{ matrix.output }}
-          key: bytevc2-${{ matrix.arch }}-${{ hashFiles('scripts/build-bytevc2.sh', 'vendor/bytevc2/**') }}
+          key: bytevc2-${{ matrix.arch }}-${{ hashFiles('scripts/build-bytevc2.sh', 'scripts/build-bytevc2-linux.sh', 'vendor/bytevc2/**') }}
 
       - if: runner.os == 'Windows' && steps.cache-bytevc2.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
@@ -98,6 +101,9 @@ jobs:
         if: runner.os == 'Windows' && steps.cache-bytevc2.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: bash scripts/build-bytevc2.sh
+      - name: Build decoder (Linux)
+        if: runner.os == 'Linux' && steps.cache-bytevc2.outputs.cache-hit != 'true'
+        run: bash scripts/build-bytevc2-linux.sh
       - name: Ensure executable permissions
         if: runner.os == 'macOS'
         run: chmod +x "build/bytevc2/${{ matrix.output }}/ffmpeg"
@@ -122,6 +128,9 @@ jobs:
           - os: windows-latest
             platform: windows
             build_cmd: npm run build:win
+          - os: ubuntu-22.04
+            platform: linux
+            build_cmd: npm run build:linux
 
     steps:
       - name: Checkout repository
@@ -172,6 +181,17 @@ jobs:
           name: bytevc2-win-x64
           path: build/bytevc2/x64
 
+      - name: Download Linux decoder
+        if: matrix.platform == 'linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: bytevc2-linux-x64
+          path: build/bytevc2/x64
+
+      - name: Ensure Linux decoder is executable
+        if: matrix.platform == 'linux'
+        run: chmod +x build/bytevc2/x64/ffmpeg
+
       - name: Sync package version
         shell: bash
         run: |
@@ -193,6 +213,8 @@ jobs:
             dist-electron/*.dmg
             dist-electron/*.exe
             dist-electron/*.zip
+            dist-electron/*.AppImage
+            dist-electron/*.deb
           if-no-files-found: error
           retention-days: 1
 
@@ -231,7 +253,7 @@ jobs:
           body: |
             ### 🎬 红果开源播放器 多平台原生桌面版 ${{ needs.prep.outputs.tag }}
 
-            专为 macOS 与 Windows 平台打造的原生多端桌面应用，开箱即用，无需打开任何网页浏览器。
+            专为 macOS、Windows 与 Linux 平台打造的原生多端桌面应用，开箱即用，无需打开任何网页浏览器。
 
             #### ✨ 核心特性：
             - 🖥️ **macOS & Windows 原生双平台**：macOS (Apple Silicon & Intel) + Windows (x64) 全面覆盖；
@@ -251,5 +273,8 @@ jobs:
             - **macOS (Intel x64)**：
               - 安装镜像：下载 `hongguo-open-player-*-mac-x64.dmg`，双击拖入 `Applications` 即可。
               - 免安装 ZIP：下载 `hongguo-open-player-*-mac-x64.zip`，解压后直接运行。
+            - **Linux (x64)**：
+              - 免安装 AppImage：下载 `hongguo-open-player-*-linux-x86_64.AppImage`，`chmod +x` 后双击或命令行运行即可。
+              - 安装包 deb：下载 `hongguo-open-player-*-linux-amd64.deb`，执行 `sudo dpkg -i` 安装，随后在应用菜单中启动。
           files: |
             release-assets/*
