@@ -103,7 +103,7 @@ function streamPixels(stream) {
 
 // 与参考仓库 openhongguo-source.js / 本项目 parseEntryPlayInfo 的选流逻辑一致：
 // 优先 H.264，其次 HEVC；按清晰度与编码排序，过滤掉无安全地址或不支持的编码。
-function selectStreams(streams, requestedQuality, allowLowerQuality, allowHevc) {
+function selectStreams(streams, requestedQuality, allowLowerQuality, allowHevc, allowHevcTranscode = false) {
   const target = requestedQuality === 'auto' ? 0 : Number.parseInt(requestedQuality, 10) || 0;
   const rows = (Array.isArray(streams) ? streams : [])
     .filter(stream => stream && !stream.dash && [stream.url, stream.backup_url].some(isSafeHttpsMediaUrl))
@@ -114,11 +114,14 @@ function selectStreams(streams, requestedQuality, allowLowerQuality, allowHevc) 
         stream,
         codec,
         pixels,
+        // HEVC 在客户端可硬解时排第一优先之外的位置；不可硬解但本地可转码时，
+        // 仍然保留 HEVC 变体（交给 ffmpeg 转成 H.264），否则只有 HEVC 片源的剧集
+        // 会被整集过滤成「无兼容片源」。
         codecRank: codec === 'h264' ? 0 : codec === 'hevc' ? 1 : codec === 'bytevc2' ? 2 : 9,
       };
     })
     .filter(row => row.codecRank < 9)
-    .filter(row => allowHevc || row.codec === 'h264')
+    .filter(row => allowHevc || allowHevcTranscode || row.codec === 'h264')
     .filter(row => requestedQuality === 'auto' || allowLowerQuality || !target || row.pixels >= target)
     .sort((a, b) => {
       if (requestedQuality === 'auto') {
@@ -176,6 +179,7 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
   const requestedQuality = options.quality === 'auto' ? 'auto' : (options.quality || 'auto');
   const allowLowerQuality = options.allowLowerQuality === true;
   const allowHevc = options.allowHevc !== false;
+  const allowHevcTranscode = options.allowHevcTranscode === true;
   const t0 = Date.now();
   logger.info('Openhongguo', `解析播放地址: vid=${id}, quality=${requestedQuality}, allowHevc=${allowHevc}`);
 
@@ -217,7 +221,7 @@ async function fetchOpenhongguoPlayUrl(vid, options = {}) {
     throw Object.assign(new Error('openhongguo 未返回有效内容密钥'), { code: 'INVALID_RESPONSE' });
   }
 
-  const rows = selectStreams(playback.streams, requestedQuality, allowLowerQuality, allowHevc);
+  const rows = selectStreams(playback.streams, requestedQuality, allowLowerQuality, allowHevc, allowHevcTranscode);
   const variants = [];
   const seen = new Set();
   for (const row of rows) {

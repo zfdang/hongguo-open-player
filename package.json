@@ -1,7 +1,7 @@
 {
   "name": "hongguo-open-player",
-  "version": "1.0.0",
-  "description": "红果开源播放器原生桌面版 (支持 macOS / Windows 跨平台原生应用 / 实时流式解密 / 沉浸式竖屏观影)",
+  "version": "1.0.2",
+  "description": "红果开源播放器原生桌面版 (支持 macOS / Windows / Linux 跨平台原生应用 / 实时流式解密 / 沉浸式竖屏观影)",
   "main": "src/electron/main.js",
   "scripts": {
     "start": "node src/server/index.js",
@@ -12,7 +12,9 @@
     "build:mac:x64": "electron-builder --mac --x64 --publish never",
     "build:mac:dir": "electron-builder --mac --dir --publish never",
     "build:win": "electron-builder --win --x64 --publish never",
-    "build:all": "electron-builder --mac --arm64 --x64 --win --x64 --publish never",
+    "build:linux": "electron-builder --linux --x64 --publish never",
+    "build:linux:dir": "electron-builder --linux --dir --publish never",
+    "build:all": "electron-builder --mac --arm64 --x64 --win --x64 --linux --x64 --publish never",
     "test:unit": "node test/run-unit.js",
     "test:e2e": "node test/verify-e2e.js",
     "test:arm64": "node test/verify-mac-arm64-ep5plus.js"
@@ -30,7 +32,12 @@
     },
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
     "mac": {
-      "extraResources": [{ "from": "build/bytevc2/${arch}", "to": "bytevc2" }],
+      "extraResources": [
+        {
+          "from": "build/bytevc2/${arch}",
+          "to": "bytevc2"
+        }
+      ],
       "category": "public.app-category.video",
       "icon": "build/icon.icns",
       "artifactName": "${name}-${version}-mac-${arch}.${ext}",
@@ -74,7 +81,12 @@
       }
     },
     "win": {
-      "extraResources": [{ "from": "build/bytevc2/${arch}", "to": "bytevc2" }],
+      "extraResources": [
+        {
+          "from": "build/bytevc2/${arch}",
+          "to": "bytevc2"
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -109,6 +121,61 @@
     "portable": {
       "artifactName": "${name}-${version}-win-${arch}-portable.${ext}"
     },
+    "linux": {
+      "extraResources": [
+        {
+          "from": "build/bytevc2/${arch}",
+          "to": "bytevc2"
+        }
+      ],
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "AudioVideo",
+      "executableName": "hongguo-open-player",
+      "synopsis": "开源红果短剧桌面播放器",
+      "description": "红果开源播放器：跨平台红果短剧桌面客户端，内置流式解密代理、弹幕、系列全季与进度记忆。",
+      "desktop": {
+        "entry": {
+          "Name": "红果开源播放器",
+          "Comment": "开源红果短剧桌面播放器",
+          "Categories": "AudioVideo;Video;Player;",
+          "Keywords": "hongguo;short-drama;drama;player;video;"
+        }
+      },
+      "artifactName": "${name}-${version}-linux-${arch}.${ext}",
+      "syncDesktopName": true
+    },
+    "appImage": {
+      "artifactName": "${name}-${version}-linux-${arch}.${ext}"
+    },
+    "deb": {
+      "artifactName": "${name}-${version}-linux-${arch}.${ext}",
+      "priority": "optional",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libsecret-1-0",
+        "libgbm1"
+      ]
+    },
     "files": [
       "src/**/*",
       "package.json",
@@ -127,7 +194,7 @@
     "macos",
     "player"
   ],
-  "author": "",
+  "author": "zfdang <zfdang@users.noreply.github.com>",
   "license": "GPL-3.0-only",
   "dependencies": {
     "axios": "^1.22.0",
@@ -140,5 +207,6 @@
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.1"
-  }
+  },
+  "desktopName": "hongguo-open-player.desktop"
 }

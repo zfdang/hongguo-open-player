@@ -2267,7 +2267,9 @@ const app = createApp({
               } else if (errData?.code === 'RATE_LIMIT_COOLDOWN' || /风控冷却/.test(errData?.error || '')) {
                 // 上游限流是按设备/通道维度的 60s 窗口，换设备或反复切集会制造新请求、延长限流。
                 // 提示用户等待自动恢复，而不是诱导其狂点重试。
-                videoErrorMessage.value = '上游风控冷却中，约 1 分钟后自动恢复；请稍候，期间不必反复换设备或切换分集';
+                videoErrorMessage.value = (errData?.fallbackCode === 'MISSING_MODEL' || errData?.fallbackCode === 'QUALITY_UNAVAILABLE')
+                  ? '主通道被上游限流，备用通道也没有当前环境可直接解码的片源（仅 HEVC / ByteVC2）；请切换其他分集或稍后重试'
+                  : '上游风控冷却中，约 1 分钟后自动恢复；请稍候，期间不必反复换设备或切换分集';
               } else if (errData?.code === 'DEVICE_REGISTRATION_FAILED' || /匿名播放设备注册失败|ERR_NETWORK/i.test(errData?.error || '')) {
                 videoErrorMessage.value = '播放设备注册受阻（ERR_NETWORK）；请检查网络连接、代理软件（Clash/去广告规则）或 DNS 设置';
                 reportClientLog('WARN', '播放器源探测提示: 设备注册受阻（ERR_NETWORK），已展示网络/代理排查指引');
@@ -2275,6 +2277,9 @@ const app = createApp({
                 videoErrorMessage.value = '视频源地址未通过安全检查；请切换分集重试';
               } else if (errData?.code === 'UNSUPPORTED_BYTEVC2') {
                 videoErrorMessage.value = '本集使用 ByteVC2 编码，当前播放器暂不支持';
+              } else if (errData?.code === 'MISSING_MODEL' || errData?.code === 'QUALITY_UNAVAILABLE') {
+                // 备用通道也不再有兼容片源：通常是本机不能硬解 HEVC、而转码又没生效。
+                videoErrorMessage.value = '本集只有 HEVC / ByteVC2 片源，当前环境无法直接解码，本地转码未生效；请确认安装包内的 ffmpeg 可用，或切换其他分集';
               } else if (errData?.code === 'UNSUPPORTED_HEVC') {
                 videoErrorMessage.value = errData.error || '当前设备不支持 HEVC (H.265) 硬件解码，且本集暂无兼容片源';
               } else if (errData?.code === 'BYTEVC2_TRANSCODER_UNAVAILABLE' || errData?.code === 'BYTEVC2_TRANSCODE_FAILED') {

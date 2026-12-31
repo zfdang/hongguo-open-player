@@ -6,7 +6,7 @@
 [![Release](https://github.com/zfdang/hongguo-open-player/actions/workflows/build-release.yml/badge.svg)](https://github.com/zfdang/hongguo-open-player/actions/workflows/build-release.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-一款红果短剧跨平台桌面播放客户端（支持 macOS 与 Windows）。无需安装安卓模拟器，内置流媒体解密与本地代理，提供剧目检索、演员与作品浏览、沉浸式观影和本地进度记忆。
+一款红果短剧跨平台桌面播放客户端（支持 macOS、Windows 与 Linux）。无需安装安卓模拟器，内置流媒体解密与本地代理，提供剧目检索、演员与作品浏览、沉浸式观影和本地进度记忆。
 
 ---
 
@@ -70,11 +70,76 @@
   * `M`：静音 / 恢复声音
 * **🕒 本地进度记忆与收藏**：本地持久化保存每部短剧的观看历史、当前集数及精确秒数，支持继续播放与书架收藏；
 * **🩹 播放停滞自动重试**：播放中若进度连续 8 秒不推进且缓冲也不再增长，自动刷新码流并从停滞位置续播（每集最多 2 次）；若元数据迟迟未到达、画面一直无法出现，同样在 8 秒后自动重试本集（每集最多 2 次）。仍无法恢复时显示明确提示，可手动重试本集。缓冲持续增长时视为正常慢速加载，不会误触发重试；
-* **🖥️ 跨平台原生桌面支持**：同时支持 macOS（Apple Silicon 与 Intel 架构）及 Windows（x64），提供原生安装包及免安装便携版。
+* **🖥️ 跨平台原生桌面支持**：同时支持 macOS（Apple Silicon 与 Intel 架构）、Windows（x64）及 Linux（x64），提供原生安装包及免安装便携版（AppImage / deb）。
 
 ---
 
+## 🐧 Linux 安装与运行
+
+Linux 版提供两种分发形态，均自带 Electron 运行时与 ByteVC2 解码用的静态 FFmpeg，无需额外安装 Node.js 或模拟器。
+
+**方式一：AppImage（免安装，推荐试用）**
+
+```bash
+chmod +x hongguo-open-player-*-linux-x86_64.AppImage
+./hongguo-open-player-*-linux-x86_64.AppImage
+```
+
+**方式二：deb 安装包（推荐日常使用）**
+
+```bash
+sudo dpkg -i hongguo-open-player-*-linux-amd64.deb
+# 若提示缺少依赖，再执行：
+sudo apt-get install -f
+```
+
+安装后会写入 `/opt/红果开源播放器`，并注册应用菜单项「红果开源播放器」与图标，从菜单启动即可。
+
+**Ubuntu 24.04 及部分发行版的沙箱提示**：若启动时报 `The SUID sandbox helper binary was found, but is not configured correctly` 或直接闪退，说明系统的 AppArmor 限制了非特权用户命名空间（AppImage 尤其常见），可任选其一：
+
+```bash
+# 1) 临时以关闭沙箱方式启动（AppImage）
+./hongguo-open-player-*-linux-x86_64.AppImage --no-sandbox
+
+# 2) 或在 /etc/apparmor.d/ 中为该 AppImage 放行 userns（Ubuntu 24.04+），
+#    也可改用 deb 安装包（chrome-sandbox 由 dpkg 正确处理权限）
+```
+
+**系统要求**：x86_64 架构，glibc ≥ 2.35（Ubuntu 22.04 / Debian 12 / Fedora 36 及更新版本），需要 GTK3、NSS、GBM 等常规桌面库（deb 依赖会由包管理器自动解析）。
+
+**在 Linux 上构建**：
+
+```bash
+npm ci
+bash scripts/build-bytevc2-linux.sh   # 可选：编译带 ByteVC2 解码的静态 ffmpeg（需 gcc / make / patch / pkg-config）
+npm run build:linux                   # 输出 dist-electron/*.AppImage 与 *.deb
+```
+
+`build:linux` 使用 `build/bytevc2/<arch>/ffmpeg` 作为随包解码器；未编译解码器时仍可正常播放 H.264 / HEVC 片源，仅 ByteVC2 片源会退化。
+
+### Linux 上播放 HEVC 片源
+
+桌面版在 Linux 默认不带 HEVC 硬解能力，`canPlayType` 判定不支持时会自动请求兼容片源并启用本地转码：
+
+* 片源只有 HEVC / ByteVC2 时，服务端用随包的静态 ffmpeg 转成 H.264，通过 MSE 渐进输出，首帧通常 1 秒内即可出画；
+* 转码为实时进行，CPU 占用较高（2 核机器约跑满 1 核），4K 片源会更吃力；
+* 若提示「本集只有 HEVC / ByteVC2 片源……本地转码未生效」，说明安装包内的 `resources/bytevc2/ffmpeg` 缺失或被安全策略拦截，可重新安装或检查文件权限。
+
+## 🩺 提示「上游风控冷却中，约 1 分钟后自动恢复」
+
+这条提示不是安装包或系统的问题，而是本地服务判定「上游取址接口全通道返回空响应」后主动做的熔断保护：
+
+* App 取址接口（`multi_video_model`）对匿名设备 / 出口 IP 有风控，命中时仍返回 HTTP 200 但正文为 0 字节，日志里表现为 `outcome:"EMPTY_RESPONSE"`；
+* 熔断窗口内服务会快速失败并提示上述文案，避免高频重试继续延长惩罚窗口；
+* 服务会自动降级到 `openhongguo` 备用通道取址，因此通常仍能正常播放，只是首次会慢几秒。
+
+自 1.0.1 起：一旦确认 App 通道处于风控状态，接下来 **10 分钟内直接走备用通道**，不再向上游发无效请求，该状态跨应用重启保留；点击「更换设备信息」会立即重置回主通道。若两个通道同时不可用，请优先检查网络出口（数据中心/共享 IP 更容易被风控）、代理与去广告规则（Clash 类规则常拦截 `fqnovel.com` 域名）。
+
+诊断日志位置：`~/.config/hongguo-open-player/logs/app.log`，关注 `AppRequest` 中的 `outcome`、`response_bytes`，以及 `AppSource` 的「通道降级模式」/「降级 openhongguo」记录。
+
 ## 🍎 macOS 提示“应用已损坏，无法打开”
+
+
 
 目前 macOS 安装包未使用 Apple 开发者证书签名和公证，系统的安全检查可能阻止其打开，并提示“应用已损坏”。同样的提示也可能由下载损坏或文件被篡改引起。
 

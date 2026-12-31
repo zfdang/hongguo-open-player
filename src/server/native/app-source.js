@@ -745,9 +745,92 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal) {
     return await waitForInFlightEntry(vid, job, callerSignal);
 }
 
+// 通道降级模式：App 取址接口对匿名设备/IP 的风控窗口未必只有 60 秒——同一出口 IP
+// 下实测可连续数分钟每次都返回 HTTP 200 + 空 body。若每次播放都先打 3~6 次空请求、
+// 再触发熔断、再换设备，只会持续刷新惩罚窗口。因此一旦确认 App 通道全空，就在
+// 一段时间内把 openhongguo 通道升为首选，稳定期内不再向上游发无功请求。
+const OPENHONGGUO_PREFERRED_MS = 10 * 60 * 1000;
+let openhongguoPreferredUntil = 0;
+
+function channelStateFile() {
+    const dataDir = process.env.HONGGUO_DATA_DIR || require('node:path').join(__dirname, '../../../data');
+    return require('node:path').join(dataDir, 'channel-state.json');
+}
+
+// 降级状态跨进程保留：应用重启后不必再次用空请求去试探上游风控窗口。
+function loadChannelState() {
+    try {
+        const state = JSON.parse(require('node:fs').readFileSync(channelStateFile(), 'utf8'));
+        if (Number(state?.openhongguoPreferredUntil) > Date.now()) {
+            openhongguoPreferredUntil = Number(state.openhongguoPreferredUntil);
+            logger.info('AppSource', `恢复通道降级状态，剩余 ${Math.round((openhongguoPreferredUntil - Date.now()) / 1000)}s 内优先 openhongguo 通道`);
+        }
+    } catch (_) { /* 首次运行或文件损坏：忽略 */ }
+}
+
+function saveChannelState() {
+    try {
+        const fs = require('node:fs');
+        const file = channelStateFile();
+        fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ openhongguoPreferredUntil }), { mode: 0o600 });
+    } catch (_) { /* 状态持久化失败不影响取址 */ }
+}
+
+loadChannelState();
+
+function setOpenhongguoPreferred(ms) {
+    openhongguoPreferredUntil = Date.now() + ms;
+    saveChannelState();
+}
+
+function clearOpenhongguoPreferred() {
+    openhongguoPreferredUntil = 0;
+    saveChannelState();
+}
+
+// 手动「更换设备信息」后上游可能已解除风控，立即回到 App 主通道重新试探。
+function resetChannelPreference() {
+    clearOpenhongguoPreferred();
+}
+
+function transcoderAvailable() {
+    try {
+        return require('./bytevc2-transcode').supportsHevcDecoder() === true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function fetchViaOpenhongguo(vid, options) {
+    const { fetchOpenhongguoPlayUrl } = require('./openhongguo-source');
+    // 备用通道必须与主通道同等看待「本机能否转码」：客户端不支持 HEVC 时，
+    // 只要本地 ffmpeg 可用就保留 HEVC 变体交给转码，否则只有 HEVC 片源的剧集
+    // 会被整集过滤成 MISSING_MODEL（表现成“播放不了”）。
+    const allowHevcTranscode = options.allowHevcTranscode === true || transcoderAvailable();
+    return fetchOpenhongguoPlayUrl(vid, {
+        quality: options.quality,
+        allowLowerQuality: options.allowLowerQuality === true,
+        allowHevc: options.allowHevc !== false,
+        allowHevcTranscode,
+        signal: options.signal,
+    });
+}
+
 async function fetchAppPlayUrl(vid, options = {}) {
     // App 取址通道可能因上游协议升级 / 风控返回空响应；失败时降级到 openhongguo
     // 通道（内置协议签名的匿名 SDK）。两条通道返回同一 playInfo 契约，下游链路无感。
+    if (openhongguoPreferredUntil > Date.now()) {
+        logger.info('AppSource', `通道降级模式生效，直接走 openhongguo 取址: vid=${vid}`);
+        try {
+            return await fetchViaOpenhongguo(vid, options);
+        } catch (fallbackOnlyError) {
+            options.signal?.throwIfAborted();
+            if (isCancellation(fallbackOnlyError)) throw fallbackOnlyError;
+            clearOpenhongguoPreferred();
+            logger.warn('AppSource', `通道降级模式下 openhongguo 失败，恢复 App 通道: vid=${vid}, code=${fallbackOnlyError?.code || 'UNKNOWN'}`);
+        }
+    }
     try {
         return await fetchAppPlayUrlNative(vid, options);
     } catch (error) {
@@ -764,7 +847,9 @@ async function fetchAppPlayUrl(vid, options = {}) {
                 const execRequest = (...args) => (module.exports.requestJson || requestJson)(...args);
                 await getPlaybackDevice.rotateDevice(execRequest, options.signal);
                 logger.warn('AppSource', `设备级限流，已自动更换匿名设备并重试本集: vid=${vid}, reason=${error?.code || 'UNKNOWN'}`);
-                return await fetchAppPlayUrlNative(vid, { ...options, refresh: true, autoRotate: false });
+                const recovered = await fetchAppPlayUrlNative(vid, { ...options, refresh: true, autoRotate: false });
+                clearOpenhongguoPreferred(); // 新一轮设备取址成功，撤销通道降级状态
+                return recovered;
             } catch (rotateError) {
                 options.signal?.throwIfAborted();
                 if (isCancellation(rotateError)) throw rotateError;
@@ -773,22 +858,27 @@ async function fetchAppPlayUrl(vid, options = {}) {
         }
         logger.warn('AppSource', `App 取址失败，降级 openhongguo 通道: vid=${vid}, code=${error?.code || 'UNKNOWN'}, msg=${error?.message || ''}`);
         try {
-            const { fetchOpenhongguoPlayUrl } = require('./openhongguo-source');
-            return await fetchOpenhongguoPlayUrl(vid, {
-                quality: options.quality,
-                allowLowerQuality: options.allowLowerQuality === true,
-                allowHevc: options.allowHevc !== false,
-                signal: options.signal,
-            });
+            const info = await fetchViaOpenhongguo(vid, options);
+            if (identityLimited) {
+                setOpenhongguoPreferred(OPENHONGGUO_PREFERRED_MS);
+                logger.warn('AppSource', `App 通道判定为风控状态，${Math.round(OPENHONGGUO_PREFERRED_MS / 60000)} 分钟内优先使用 openhongguo 通道: vid=${vid}`);
+            }
+            return info;
         } catch (fallbackError) {
             options.signal?.throwIfAborted();
             if (isCancellation(fallbackError)) throw fallbackError;
-            // 降级也失败：保留原始 App 错误码，便于上游识别与诊断
+            // 降级也失败：保留主通道错误码（前端据此区分风控/编码），同时把备用通道的
+            // 真实原因挂在 fallbackCode 上，避免诊断时只看到一层“风控冷却”。
             logger.error('AppSource', `openhongguo 降级失败: vid=${vid}, code=${fallbackError?.code || 'UNKNOWN'}, msg=${fallbackError?.message || ''}`);
+            if (error && fallbackError?.code) {
+                error.fallbackCode = fallbackError.code;
+                error.fallbackMessage = fallbackError.message;
+            }
             throw error;
         }
     }
 }
+
 
 async function fetchAppPlayUrlNative(vid, options = {}) {
     options.signal?.throwIfAborted();
@@ -933,4 +1023,4 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
     };
 }
 
-module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, videoDetailRequest, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, tabRequest, TAB_APIS, SEARCH_API, SEARCH_UA, VIDEO_DETAIL_API, resetAutoRotateStateForTest };
+module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, videoDetailRequest, clearEntryCache, isHevcCodec, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, tabRequest, TAB_APIS, SEARCH_API, SEARCH_UA, VIDEO_DETAIL_API, resetAutoRotateStateForTest, resetChannelPreference };

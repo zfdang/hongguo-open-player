@@ -149,12 +149,13 @@ app.get('/api/device', async (_req, res) => {
 app.post('/api/device/reset', async (_req, res) => {
   try {
     const { getPlaybackDevice } = require('./native/playback-device');
-    const { requestJson } = require('./native/app-source');
+    const { requestJson, resetChannelPreference } = require('./native/app-source');
     const danmakuService = require('./native/danmaku');
     const openhongguoSource = require('./native/openhongguo-source');
     logger.info('Device', '收到用户主动更换设备指令，开始注册全新的独立匿名设备...');
     const newDevice = await getPlaybackDevice.rotateDevice(requestJson);
     danmakuService.resetDanmakuCache();
+    if (typeof resetChannelPreference === 'function') resetChannelPreference();
     logger.info('Device', `App 通道新设备生成成功: device_id=${newDevice.device_id}, iid=${newDevice.iid}`);
 
     // 分集列表/取址走的是 openhongguo SDK 自己维护的匿名设备档案，与 App 通道设备不是同一套。

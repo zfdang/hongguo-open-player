@@ -704,7 +704,7 @@ class StreamService {
               'Content-Type': 'application/json',
               'X-Stream-Error-Code': code,
             });
-            res.end(JSON.stringify({ code, error: message }));
+            res.end(JSON.stringify({ code, error: message, ...(error.fallbackCode ? { fallbackCode: error.fallbackCode, fallbackMessage: error.fallbackMessage } : {}) }));
           }
           else res.destroy(error);
         }
